@@ -130,6 +130,8 @@ class ContactData:
     :param update_date: Contact last update date
     :param privacy: Contact elements to redact from disclosure (Whois/RDAP) under RFC 5733 §2.9.
         Valid options: 'name', 'org', 'addr', 'voice', 'fax', 'email'.
+        Unqualified postal elements use the primary postal type, the additional postal
+        type if the primary block is absent, or 'loc' if neither is provided.
     :param additional_postal_info: Optional secondary contact postal info block (RFC 5733 §3.1.2
         permits up to two <contact:postalInfo> elements: one 'loc' and one 'int').
     """
@@ -200,8 +202,8 @@ class Contact(BaseCommand):
 
         RFC 5733 requires type="loc" or type="int" on <contact:name>, <contact:org>,
         and <contact:addr> disclosure tags. For postal elements that do not explicitly
-        specify a type suffix, we assign the contact's intended postal type (defaulting
-        to 'loc' for privacy-only updates). Communication elements (voice, fax, email)
+        specify a type suffix, we assign the contact's intended postal type.
+        Communication elements (voice, fax, email)
         remain without attributes (type=None).
 
         Elements are deduplicated and normalized to canonical RFC 5733 schema order
@@ -307,8 +309,13 @@ class Contact(BaseCommand):
             flattened_additional = self._flatten_postal_info(additional_postal_info)
             # RFC 5733 §3.1.2: A contact may contain at most one 'loc' and one 'int'
             # postalInfo block; two blocks with the same type violate the EPP schema.
+            # A type-only primary block (no name/org/address) is merely a disclosure-type
+            # hint for privacy-only updates and is never rendered by update(), so it must
+            # not be counted as a duplicate. create() validates a complete primary block
+            # before reaching here, so this gate does not weaken create().
             if (
                 flattened_primary is not None
+                and self._has_postal_change(data.postal_info)
                 and flattened_primary.get("type", "loc")
                 == flattened_additional.get("type", "loc")
             ):
@@ -318,13 +325,13 @@ class Contact(BaseCommand):
             data_dict["additional_postal_info"] = flattened_additional
 
         if data_dict.get("privacy") is not None:
-            intended_postal_type = (
-                data_dict.get("type")
-                if data_dict.get("type") in ("loc", "int")
-                else "loc"
+            # A primary type-only hint still controls disclosure when present.
+            # With only an additional block, use its type for unqualified fields.
+            disclosure_postal = flattened_primary or data_dict.get(
+                "additional_postal_info", {}
             )
             data_dict["privacy"] = self._format_privacy_disclosure(
-                data_dict["privacy"], intended_postal_type
+                data_dict["privacy"], disclosure_postal.get("type", "loc")
             )
 
         return data_dict

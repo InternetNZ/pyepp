@@ -1020,3 +1020,50 @@ class HostTest(unittest.TestCase):
         )
         with self.assertRaises(EppCommunicatorException):
             Poll._parse_res_data(shallow_soup.find("resData"), max_depth=1)
+
+    def test_poll_pan_data_pa_result_does_not_flatten_nested_subtree(self) -> None:
+        """A paResult identifier is read as direct text so nested subtrees cannot bypass the depth guard."""
+        from bs4 import BeautifulSoup
+
+        depth = MAX_RES_DATA_DEPTH + 3
+        opening = "".join(f"<n{i}>" for i in range(depth))
+        closing = "".join(f"</n{i}>" for i in reversed(range(depth)))
+        soup = BeautifulSoup(
+            f'<resData><panData><name paResult="1">example.nz{opening}deep{closing}'
+            "</name></panData></resData>",
+            "xml",
+        )
+        parsed = Poll._parse_res_data(soup.find("resData"))
+        # Deeply nested text is never flattened into the identifier value.
+        self.assertEqual(
+            parsed, {"panData": {"name": "example.nz", "paResult": True}}
+        )
+
+    def test_poll_res_data_preserves_mixed_content_text(self) -> None:
+        """Direct text in an element with children is kept under '#text'."""
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(
+            "<resData><notice>Transfer for <name>example.nz</name> was rejected."
+            "<!-- ignored --></notice></resData>",
+            "xml",
+        )
+        self.assertEqual(
+            Poll._parse_res_data(soup.find("resData")),
+            {
+                "notice": {
+                    "name": "example.nz",
+                    "#text": "Transfer for was rejected.",
+                }
+            },
+        )
+
+        # Indentation-only whitespace between children does not add '#text'.
+        pretty = BeautifulSoup(
+            "<resData>\n  <trnData>\n    <name>example.nz</name>\n  </trnData>\n</resData>",
+            "xml",
+        )
+        self.assertEqual(
+            Poll._parse_res_data(pretty.find("resData")),
+            {"trnData": {"name": "example.nz"}},
+        )
