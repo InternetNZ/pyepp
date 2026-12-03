@@ -1925,6 +1925,39 @@ class ContactTest(unittest.TestCase):
         self.assertNotIn("<contact:postalInfo", xml)
         ET.fromstring(xml)
 
+    def test_update_contact_disclosure_with_additional_postal_info(self) -> None:
+        """An additional-only update infers disclosure types and honors explicit choices."""
+        epp_communicator = MagicMock(EppCommunicator)
+        contact = Contact(epp_communicator)
+        additional = PostalInfoData(
+            name="International Name",
+            type="int",
+            address=AddressData(city="Osaka", country_code="JP"),
+        )
+        namespaces = {"contact": "urn:ietf:params:xml:ns:contact-1.0"}
+        for primary, privacy, expected_types in (
+            (None, ["name", "addr"], ("int", "int")),
+            (None, ["name:loc", "addr"], ("loc", "int")),
+            (PostalInfoData(name=None, type="loc"), ["name", "addr"], ("loc", "loc")),
+        ):
+            with self.subTest(primary=primary, privacy=privacy):
+                contact.update(
+                    ContactData(
+                        id="test-contact",
+                        postal_info=primary,
+                        additional_postal_info=additional,
+                        privacy=privacy,
+                    )
+                )
+                xml = ET.fromstring(epp_communicator.execute.call_args.args[0])
+                postal_blocks = xml.findall(".//contact:postalInfo", namespaces)
+                self.assertEqual([block.get("type") for block in postal_blocks], ["int"])
+                disclosure = xml.find(".//contact:disclose", namespaces)
+                self.assertEqual(disclosure.get("flag"), "0")
+                self.assertEqual(
+                    tuple(field.get("type") for field in disclosure), expected_types
+                )
+
     def test_privacy_explicit_element_types(self) -> None:
         """privacy elements with explicit types (e.g. 'name:int', 'name:loc') render both."""
         epp_communicator = MagicMock(EppCommunicator)
