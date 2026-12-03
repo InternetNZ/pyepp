@@ -307,8 +307,13 @@ class Contact(BaseCommand):
             flattened_additional = self._flatten_postal_info(additional_postal_info)
             # RFC 5733 §3.1.2: A contact may contain at most one 'loc' and one 'int'
             # postalInfo block; two blocks with the same type violate the EPP schema.
+            # A type-only primary block (no name/org/address) is merely a disclosure-type
+            # hint for privacy-only updates and is never rendered by update(), so it must
+            # not be counted as a duplicate. create() validates a complete primary block
+            # before reaching here, so this gate does not weaken create().
             if (
                 flattened_primary is not None
+                and self._has_postal_change(data.postal_info)
                 and flattened_primary.get("type", "loc")
                 == flattened_additional.get("type", "loc")
             ):

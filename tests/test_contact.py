@@ -2292,3 +2292,48 @@ class ContactTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             contact.update(empty_add_update)
+
+    def test_update_type_only_primary_hint_with_same_type_additional(self) -> None:
+        """A type-only primary block is a disclosure hint, not a duplicate postal block."""
+        epp_communicator = MagicMock(EppCommunicator)
+        contact = Contact(epp_communicator)
+
+        data = ContactData(
+            id="hint-1",
+            postal_info=PostalInfoData(name=None, type="int"),
+            additional_postal_info=PostalInfoData(
+                name="Jane",
+                type="int",
+                address=AddressData(city="Wellington", country_code="NZ"),
+            ),
+            privacy=["name", "addr"],
+        )
+        contact.update(data)
+        xml = epp_communicator.execute.call_args[0][0]
+
+        # Only the additional 'int' block is rendered; the hint is not emitted.
+        self.assertEqual(xml.count("<contact:postalInfo"), 1)
+        self.assertIn('<contact:postalInfo type="int">', xml)
+        self.assertIn("<contact:name>Jane</contact:name>", xml)
+        # The hint still drives the disclosure postal type.
+        self.assertIn('<contact:name type="int"/>', xml)
+        self.assertIn('<contact:addr type="int"/>', xml)
+
+    def test_data_to_dict_duplicate_postal_type_raises_value_error(self) -> None:
+        """_data_to_dict rejects two populated postal blocks with the same type."""
+        contact = Contact(MagicMock(EppCommunicator))
+        data = ContactData(
+            id="dup-3",
+            postal_info=PostalInfoData(
+                name="First",
+                type="loc",
+                address=AddressData(city="Wellington", country_code="NZ"),
+            ),
+            additional_postal_info=PostalInfoData(
+                name="Second",
+                type="loc",
+                address=AddressData(city="Auckland", country_code="NZ"),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            contact._data_to_dict(data)
