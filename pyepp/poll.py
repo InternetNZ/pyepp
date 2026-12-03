@@ -5,6 +5,8 @@ EPP Poll Module
 from dataclasses import asdict, dataclass
 from typing import Any, List, Optional, Union
 
+from bs4 import CData, NavigableString
+
 from pyepp import EppCommunicatorException, EppResultCode, EppResultData
 from pyepp.base_command import BaseCommand
 from pyepp.command_templates import POLL_REQUEST_XML, POLL_ACK_XML
@@ -71,8 +73,12 @@ class Poll(BaseCommand):
             local_name = child.name.split(":")[-1]
             pa_result = child.get("paResult")
             if pa_result is not None:
-                raw_text = child.get_text()
-                pan_dict[local_name] = raw_text.strip() if raw_text else ""
+                # The paResult-bearing identifier (paNameType / paCLIDType) has simple text
+                # content only. Read its direct text rather than get_text() so a malformed,
+                # deeply nested subtree is never flattened, which would otherwise bypass the
+                # MAX_RES_DATA_DEPTH guard enforced on every other <resData> branch.
+                raw_text = cls._direct_text(child)
+                pan_dict[local_name] = raw_text or ""
                 pan_dict["paResult"] = str(pa_result).strip().lower() in ("1", "true")
             else:
                 pan_dict[local_name] = cls._element_to_data(
@@ -128,10 +134,36 @@ class Poll(BaseCommand):
             else:
                 node[child_name] = child_val
 
+        # Preserve mixed-content text (e.g. "<notice>Transfer for <name>x</name> was
+        # rejected.</notice>") under '#text' so it is not silently dropped when the
+        # element also has children. '#' cannot start an XML name, so the key can never
+        # collide with a child element or attribute. Whitespace-only text between child
+        # elements (indentation) is ignored.
+        mixed_text = cls._direct_text(el)
+        if mixed_text:
+            node["#text"] = mixed_text
+
         for key, value in attrs.items():
             node[f"@{key}" if key in node else key] = value
 
         return node
+
+    @staticmethod
+    def _direct_text(el: Any) -> Optional[str]:
+        """Join an element's own non-whitespace text nodes, excluding descendant text.
+
+        Only plain text and CDATA are kept (matching BeautifulSoup's get_text() defaults),
+        so comments and processing instructions are never treated as content.
+
+        :param el: BeautifulSoup XML element
+        :return: Space-joined stripped text segments, or None if there are none
+        """
+        parts = [
+            str(c).strip()
+            for c in getattr(el, "children", [])
+            if type(c) in (NavigableString, CData) and str(c).strip()
+        ]
+        return " ".join(parts) if parts else None
 
     @classmethod
     def _parse_res_data(
