@@ -15,7 +15,7 @@ from pyepp.command_templates import (
     CONTACT_DELETE_XML,
     CONTACT_UPDATE_XML,
 )
-from pyepp.epp import EppResultCode, EppResultData
+from pyepp.epp import EppMalformedResponseException, EppResultCode, EppResultData
 
 
 class PostalInfoTypeEnum(str, Enum):
@@ -449,6 +449,7 @@ class Contact(BaseCommand):
 
         :return: Contact details
         :rtype: EppResultData
+        :raises EppMalformedResponseException: If a successful response lacks the mandatory <contact:id> element
         """
         result = self.execute(
             CONTACT_INFO_XML, id=contact_id, client_transaction_id=client_transaction_id
@@ -503,12 +504,15 @@ class Contact(BaseCommand):
             else None
         )
 
-        # RFC 5733 §3.1.2: <contact:id> is mandatory in infData. A response missing it
-        # is a malformed registry response, so raise instead of silently returning a
-        # None sentinel that would violate the required `id: str` contract.
-        if id_el is None:
-            raise ValueError(
-                "Registry response is missing the mandatory <contact:id> element"
+        # RFC 5733 §3.1.2: <contact:id> is mandatory in infData. A response missing it,
+        # or carrying an empty/whitespace-only value, is a malformed registry response,
+        # so raise instead of returning a None/"" value that would violate the required
+        # `id: str` contract. EppMalformedResponseException carries the result so the
+        # caller keeps raw_response / server_transaction_id for reporting to the registry.
+        if id_el is None or not (id_el.text or "").strip():
+            raise EppMalformedResponseException(
+                "Registry response is missing the mandatory <contact:id> element",
+                result=result,
             )
 
         result_data = {

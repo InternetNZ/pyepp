@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 from pyepp.host import Host, HostData, IPAddressData
 from pyepp.command_templates import HOST_CREATE_XML
-from pyepp.epp import EppCommunicator, EppResultData
+from pyepp.epp import EppCommunicator, EppMalformedResponseException, EppResultData
 
 
 class HostTest(unittest.TestCase):
@@ -478,5 +478,24 @@ class HostTest(unittest.TestCase):
         ))
         # <host:name> is mandatory in infData; its absence is a malformed
         # registry response and must not silently produce a None/"" name.
-        with self.assertRaisesRegex(ValueError, "<host:name>"):
+        with self.assertRaisesRegex(EppMalformedResponseException, "<host:name>") as ctx:
+            host.info("ns1.example.nz")
+        self.assertIs(ctx.exception.result, host.execute.return_value)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_info_empty_name_raises(self) -> None:
+        """An empty <host:name/> is malformed and raises."""
+        host = Host(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<host:infData xmlns:host="urn:ietf:params:xml:ns:host-1.0">'
+            '<host:name/><host:roid>NS1-INZ</host:roid>'
+            '</host:infData></resData></response></epp>'
+        )
+        host.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        with self.assertRaises(EppMalformedResponseException):
             host.info("ns1.example.nz")

@@ -15,7 +15,7 @@ from pyepp.command_templates import (
     HOST_DELETE_XML,
     HOST_UPDATE_XML,
 )
-from pyepp.epp import EppResultCode
+from pyepp.epp import EppMalformedResponseException, EppResultCode
 
 
 @dataclass
@@ -137,6 +137,7 @@ class Host(BaseCommand):
 
         :return: Result object
         :rtype: EppResultData
+        :raises EppMalformedResponseException: If a successful response lacks the mandatory <host:name> element
         """
         result = self.execute(
             HOST_INFO_XML,
@@ -165,12 +166,15 @@ class Host(BaseCommand):
         up_id_el = info_el.find("upID")
         up_date_el = info_el.find("upDate")
 
-        # RFC 5732 §3.1.2: <host:name> is mandatory in infData. A response missing it
-        # is a malformed registry response, so raise instead of silently returning a
-        # None sentinel that would violate the required `host_name: str` contract.
-        if name_el is None:
-            raise ValueError(
-                "Registry response is missing the mandatory <host:name> element"
+        # RFC 5732 §3.1.2: <host:name> is mandatory in infData. A response missing it,
+        # or carrying an empty/whitespace-only value, is a malformed registry response,
+        # so raise instead of returning a None/"" value that would violate the required
+        # `host_name: str` contract. EppMalformedResponseException carries the result so the
+        # caller keeps raw_response / server_transaction_id for reporting to the registry.
+        if name_el is None or not (name_el.text or "").strip():
+            raise EppMalformedResponseException(
+                "Registry response is missing the mandatory <host:name> element",
+                result=result,
             )
 
         result_data = {

@@ -15,7 +15,7 @@ from pyepp.contact import (
     AddressData,
     Contact,
 )
-from pyepp.epp import EppCommunicator, EppResultData
+from pyepp.epp import EppCommunicator, EppMalformedResponseException, EppResultData
 
 
 class ContactTest(unittest.TestCase):
@@ -2424,5 +2424,27 @@ class ContactTest(unittest.TestCase):
         ))
         # <contact:id> is mandatory in infData; its absence is a malformed
         # registry response and must not silently produce a None/"" id.
-        with self.assertRaisesRegex(ValueError, "<contact:id>"):
+        with self.assertRaisesRegex(EppMalformedResponseException, "<contact:id>") as ctx:
             contact.info("c1")
+        # The full result is attached so callers keep raw_response for registry reports,
+        # and the exception stays catchable as ValueError for backward compatibility.
+        self.assertIs(ctx.exception.result, contact.execute.return_value)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_info_empty_id_raises(self) -> None:
+        """An empty or whitespace-only <contact:id> is malformed and raises."""
+        contact = Contact(MagicMock(EppCommunicator))
+        for id_xml in ("<contact:id/>", "<contact:id>  </contact:id>"):
+            xml = (
+                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+                '<contact:infData xmlns:contact="urn:ietf:params:xml:ns:contact-1.0">'
+                f'{id_xml}<contact:roid>R-1</contact:roid>'
+                '</contact:infData></resData></response></epp>'
+            )
+            contact.execute = MagicMock(return_value=EppResultData(
+                code=1000, message="Command completed successfully", reason=None,
+                raw_response=xml, result_data=None, dry_run=False,
+                parsed_xml=BeautifulSoup(xml, "xml"),
+            ))
+            with self.assertRaises(EppMalformedResponseException):
+                contact.info("c1")

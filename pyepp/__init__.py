@@ -10,6 +10,7 @@ from pyepp.epp import (
     EppCommunicatorException,
     EppDryRunException,
     EppTransactionMismatchException,
+    EppMalformedResponseException,
     EppResultData,
 )
 from pyepp.contact import (

@@ -21,7 +21,7 @@ from pyepp.command_templates import (
     DOMAIN_RESTORE_REPORT_XML,
 )
 from pyepp import helper
-from pyepp.epp import EppResultCode
+from pyepp.epp import EppMalformedResponseException, EppResultCode
 
 
 class DNSSECAlgorithm(IntEnum):
@@ -471,6 +471,7 @@ class Domain(BaseCommand):
 
         :return: Result object
         :rtype: EppResultData
+        :raises EppMalformedResponseException: If a successful response lacks the mandatory <domain:name> element
         """
         result = self.execute(
             DOMAIN_INFO_XML,
@@ -531,12 +532,15 @@ class Domain(BaseCommand):
         tr_date_el = info_el.find("trDate")
         pw_el = info_el.find("pw")
 
-        # RFC 5731 §3.1.2: <domain:name> is mandatory in infData. A response missing it
-        # is a malformed registry response, so raise instead of silently returning a
-        # None sentinel that would violate the required `domain_name: str` contract.
-        if name_el is None:
-            raise ValueError(
-                "Registry response is missing the mandatory <domain:name> element"
+        # RFC 5731 §3.1.2: <domain:name> is mandatory in infData. A response missing it,
+        # or carrying an empty/whitespace-only value, is a malformed registry response,
+        # so raise instead of returning a None/"" value that would violate the required
+        # `domain_name: str` contract. EppMalformedResponseException carries the result so the
+        # caller keeps raw_response / server_transaction_id for reporting to the registry.
+        if name_el is None or not (name_el.text or "").strip():
+            raise EppMalformedResponseException(
+                "Registry response is missing the mandatory <domain:name> element",
+                result=result,
             )
 
         result_data = {
