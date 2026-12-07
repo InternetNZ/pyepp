@@ -133,9 +133,12 @@ Usage example
    Optional fields in ``ContactData``, ``DomainData``, ``HostData``, ``PostalInfoData``
    and ``AddressData`` default to ``None`` (not empty strings), so "field not provided"
    is distinguishable from an explicitly empty string. ``None`` fields are omitted from
-   the rendered command, while an explicit empty string (e.g. ``street_2=''``) still
-   renders an empty XML element. Fields returned by ``info()`` for data absent from the
-   registry response are also ``None``.
+   the rendered command, and most optional fields also omit explicitly-empty strings.
+   The notable exception is street lines in ``Contact.update()``: there, an explicit
+   empty string (e.g. ``street_2=''``) renders an empty ``<contact:street>`` element
+   to clear a street line (street continuity rules still apply). ``Contact.create()``
+   omits empty streets as well, since there is nothing to clear. Fields returned by
+   ``info()`` for data absent from the registry response are also ``None``.
 
 .. code:: python
 

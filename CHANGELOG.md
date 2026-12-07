@@ -30,9 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AddressData`, and `HostData` now default to `None` instead of the
   empty-string `""` sentinel, so "field not provided" is distinguishable
   from an explicitly empty string (API review 2.2). Rendered XML is
-  unchanged: `None` fields are omitted from commands, while explicit empty
-  strings (e.g. `street_2=''`) still render empty elements for
-  street-clearing workflows.
+  unchanged: `None` fields are omitted from commands, and most optional
+  fields also omit explicitly-empty strings. The notable exception is
+  street lines in `Contact.update()`, where `street_2=''` renders an empty
+  element to clear a line; `Contact.create()` omits empty streets too,
+  since there is nothing to clear.
 - `Contact.update()` `add_status` and `remove_status` parameters now
   default to `None` instead of `""`.
 - Fields returned by `info()` for data absent from the registry response
