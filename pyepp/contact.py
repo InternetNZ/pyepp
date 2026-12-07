@@ -513,7 +513,7 @@ class Contact(BaseCommand):
 
         result_data = {
             "id": id_el.text,
-            # RFC 5733 §4.2: Contact status identifiers are stored in the 's' attribute
+            # RFC 5733 §3.1.2 / §2.2: Contact status identifiers are stored in the 's' attribute
             # (e.g. <contact:status s="linked"/>). Fall back to element text if 's' is missing.
             "status": [
                 status.get("s") or status.text
