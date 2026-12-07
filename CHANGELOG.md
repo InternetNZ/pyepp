@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.6.5] - 2026-12-08
+
+### Added
+
+- New exception `EppMalformedResponseException` (subclass of both
+  `EppCommunicatorException` and `ValueError`), raised when a successful
+  registry response lacks a mandatory element. It carries the full
+  `EppResultData` so callers retain `raw_response` and
+  `server_transaction_id` for reporting the problem to the registry, and
+  it remains catchable as `ValueError` for backward compatibility. Exported
+  from the package root.
+- `Contact.info()`, `Domain.info()`, and `Host.info()` now raise
+  `EppMalformedResponseException` when the `infData` response is missing
+  (or carries an empty/whitespace-only value for) a mandatory identifier
+  element: `<contact:id>` (RFC 5733 §3.1.2), `<domain:name>`
+  (RFC 5731 §3.1.2), or `<host:name>` (RFC 5732 §3.1.2). Previously these
+  silently returned `""`/`None` sentinels, violating the required `str`
+  type contracts.
+
+### Changed
+
+- Optional fields in `DomainData`, `ContactData`, `PostalInfoData`,
+  `AddressData`, and `HostData` now default to `None` instead of the
+  empty-string `""` sentinel, so "field not provided" is distinguishable
+  from an explicitly empty string (API review 2.2). Rendered XML is
+  unchanged: `None` fields are omitted from commands, while explicit empty
+  strings (e.g. `street_2=''`) still render empty elements for
+  street-clearing workflows.
+- `Contact.update()` `add_status` and `remove_status` parameters now
+  default to `None` instead of `""`.
+- Fields returned by `info()` for data absent from the registry response
+  are `None` (consistent with the new dataclass defaults).

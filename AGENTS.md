@@ -54,6 +54,7 @@ All AI coding agents working on PyEPP must adhere to these core rules:
 - `.coveragerc`: Coverage configuration (`fail_under=85`, branch coverage enabled, omits `pyepp/cli/*`).
 - `requirements.txt`: Production dependencies.
 - `requirements.dev.txt`: Development dependencies.
+- `CHANGELOG.md`: Notable changes per release; must be updated after each change (see Conventions & Git Flow).
 
 ## Technologies
 
@@ -120,6 +121,7 @@ Before submitting changes, ensure all quality checks pass using the provided scr
   - `main`: Production-ready branch. Releases targeting `main` auto-publish to PyPI.
   - Feature/bugfix branches should be branched from and merged via pull requests.
 - **Versioning:** Dynamic version managed in `pyepp/__init__.__version__`.
+- **Changelog:** Update `CHANGELOG.md` after each change, recording notable changes under the appropriate version section (Keep a Changelog format: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`).
 - **Documentation:** Keep documentation up to date in `docs/` (`.rst` files) when altering APIs or CLI options.
 - **Tests:** Maintain high test coverage; new features or bug fixes must include corresponding tests under `tests/`.
 
