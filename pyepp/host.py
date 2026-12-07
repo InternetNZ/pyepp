@@ -29,15 +29,21 @@ class IPAddressData:
 
 @dataclass
 class HostData:
-    """Host object data class."""
+    """Host object data class.
+
+    Optional fields default to None (not "") so that "field not provided" and
+    "explicitly empty string" remain distinguishable. None values are stripped
+    before template rendering, and "" / None are both falsy in Jinja conditions,
+    so rendered XML is unchanged.
+    """
 
     host_name: str
     address: Optional[list[IPAddressData]] = None
     status: Optional[list[str]] = None
-    create_date: Optional[str] = ""
-    create_client_id: Optional[str] = ""
-    update_client_id: Optional[str] = ""
-    update_date: Optional[str] = ""
+    create_date: Optional[str] = None
+    create_client_id: Optional[str] = None
+    update_client_id: Optional[str] = None
+    update_date: Optional[str] = None
 
 
 class Host(BaseCommand):

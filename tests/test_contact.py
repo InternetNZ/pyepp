@@ -100,15 +100,17 @@ class ContactTest(unittest.TestCase):
         expected_result = {
             "id": "id",
             "status": None,
-            "create_date": "",
-            "create_client_id": "",
-            "sponsoring_client_id": "",
-            "update_client_id": "",
-            "update_date": "",
-            "phone": "",
-            "fax": "",
+            # Optional fields now default to None instead of "" (API review 2.2):
+            # "not provided" is distinguishable from an explicit empty string.
+            "create_date": None,
+            "create_client_id": None,
+            "sponsoring_client_id": None,
+            "update_client_id": None,
+            "update_date": None,
+            "phone": None,
+            "fax": None,
             "email": "email",
-            "password": "",
+            "password": None,
             "privacy": None,
         }
         self.assertDictEqual(result, expected_result)
@@ -981,7 +983,9 @@ class ContactTest(unittest.TestCase):
 
         contact.execute = MagicMock(return_value=execute_result)
         result = contact.info("inz-contact-1")
-        self.assertEqual(result.result_data.password, "")
+        # Missing <contact:pw> now yields None (the dataclass default) instead of
+        # the old "" sentinel, consistent with all other absent response fields.
+        self.assertIsNone(result.result_data.password)
 
     def test_data_to_dict_with_int_type(self) -> None:
         """_data_to_dict should correctly extract type='int' from postal_info."""

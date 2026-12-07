@@ -129,6 +129,14 @@ Usage example
 
    To update or clear a later line, always resend the preceding lines to preserve positional integrity.
 
+.. note::
+   Optional fields in ``ContactData``, ``DomainData``, ``HostData``, ``PostalInfoData``
+   and ``AddressData`` default to ``None`` (not empty strings), so "field not provided"
+   is distinguishable from an explicitly empty string. ``None`` fields are omitted from
+   the rendered command, while an explicit empty string (e.g. ``street_2=''``) still
+   renders an empty XML element. Fields returned by ``info()`` for data absent from the
+   registry response are also ``None``.
+
 .. code:: python
 
    # Check domains availability

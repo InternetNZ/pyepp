@@ -41,12 +41,12 @@ class AddressData:
     """
 
     street_1: Optional[str] = None
-    city: Optional[str] = ""
-    country_code: Optional[str] = ""
+    city: Optional[str] = None
+    country_code: Optional[str] = None
     street_2: Optional[str] = None
     street_3: Optional[str] = None
-    province: Optional[str] = ""
-    postal_code: Optional[str] = ""
+    province: Optional[str] = None
+    postal_code: Optional[str] = None
 
     @staticmethod
     def validate_street_continuity(
@@ -76,7 +76,7 @@ class PostalInfoData:
     """Contact postal info data class."""
 
     name: Optional[str]
-    organization: Optional[str] = ""
+    organization: Optional[str] = None
     address: Optional[AddressData] = None
     type: Optional[Union[PostalInfoTypeEnum, Literal["loc", "int"]]] = "loc"
 
@@ -137,18 +137,22 @@ class ContactData:
     """
 
     # pylint: disable=invalid-name,too-many-instance-attributes
+    # Optional fields default to None (not "") so that "field not provided" and
+    # "explicitly empty string" remain distinguishable. None values are stripped
+    # before template rendering, and "" / None are both falsy in Jinja conditions,
+    # so rendered XML is unchanged.
     id: str
-    email: Optional[str] = ""
+    email: Optional[str] = None
     postal_info: Optional[PostalInfoData] = None
     status: Optional[list[str]] = None
-    phone: Optional[str] = ""
-    fax: Optional[str] = ""
-    password: Optional[str] = ""
-    create_date: Optional[str] = ""
-    create_client_id: Optional[str] = ""
-    sponsoring_client_id: Optional[str] = ""
-    update_client_id: Optional[str] = ""
-    update_date: Optional[str] = ""
+    phone: Optional[str] = None
+    fax: Optional[str] = None
+    password: Optional[str] = None
+    create_date: Optional[str] = None
+    create_client_id: Optional[str] = None
+    sponsoring_client_id: Optional[str] = None
+    update_client_id: Optional[str] = None
+    update_date: Optional[str] = None
     privacy: Optional[list[str]] = None
     additional_postal_info: Optional[PostalInfoData] = None
 
@@ -659,8 +663,8 @@ class Contact(BaseCommand):
     def update(
         self,
         contact: ContactData,
-        add_status: Optional[str] = "",
-        remove_status: Optional[str] = "",
+        add_status: Optional[str] = None,
+        remove_status: Optional[str] = None,
         client_transaction_id: Optional[str] = None,
     ) -> EppResultData:
         """A successful Contact Update request modifies a contact object in the Registry. Updates to Registrant contacts

@@ -143,23 +143,27 @@ class DSRecordData:
 class DomainData:
     """Domain name dataclass."""
 
+    # Optional fields default to None (not "") so that "field not provided" and
+    # "explicitly empty string" remain distinguishable. None values are stripped
+    # before template rendering, and "" / None are both falsy in Jinja conditions,
+    # so rendered XML is unchanged.
     # pylint: disable=too-many-instance-attributes
     domain_name: str
     period: Optional[int] = None
-    registrant: Optional[str] = ""
+    registrant: Optional[str] = None
     admin: Optional[Union[list[str], tuple[str, ...], str]] = None
     tech: Optional[Union[list[str], tuple[str, ...], str]] = None
-    sponsoring_client_id: Optional[str] = ""
+    sponsoring_client_id: Optional[str] = None
     billing: Optional[Union[list[str], tuple[str, ...], str]] = None
     status: Optional[list[str]] = None
     host: Optional[list[str]] = None
-    create_date: Optional[str] = ""
-    create_client_id: Optional[str] = ""
-    update_client_id: Optional[str] = ""
-    update_date: Optional[str] = ""
-    expiry_date: Optional[str] = ""
-    transfer_date: Optional[str] = ""
-    password: Optional[str] = ""
+    create_date: Optional[str] = None
+    create_client_id: Optional[str] = None
+    update_client_id: Optional[str] = None
+    update_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    transfer_date: Optional[str] = None
+    password: Optional[str] = None
     dns_sec: Optional[Union[list[DSRecordData], DSRecordData]] = None
 
 
