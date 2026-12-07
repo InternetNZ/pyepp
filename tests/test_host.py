@@ -462,8 +462,8 @@ class HostTest(unittest.TestCase):
         for field in ("create_date", "create_client_id", "update_client_id", "update_date"):
             self.assertIsNone(getattr(data, field), field)
 
-    def test_info_missing_name_is_none(self) -> None:
-        """A response without <host:name> yields host_name=None, not an "" sentinel."""
+    def test_info_missing_name_raises(self) -> None:
+        """A response without the mandatory <host:name> (RFC 5732 §3.1.2) raises ValueError."""
         host = Host(MagicMock(EppCommunicator))
         xml = (
             '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
@@ -476,5 +476,7 @@ class HostTest(unittest.TestCase):
             raw_response=xml, result_data=None, dry_run=False,
             parsed_xml=BeautifulSoup(xml, "xml"),
         ))
-        result = host.info("ns1.example.nz")
-        self.assertIsNone(result["result_data"].host_name)
+        # <host:name> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" name.
+        with self.assertRaisesRegex(ValueError, "<host:name>"):
+            host.info("ns1.example.nz")

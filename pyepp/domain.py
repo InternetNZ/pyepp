@@ -531,8 +531,16 @@ class Domain(BaseCommand):
         tr_date_el = info_el.find("trDate")
         pw_el = info_el.find("pw")
 
+        # RFC 5731 §3.1.2: <domain:name> is mandatory in infData. A response missing it
+        # is a malformed registry response, so raise instead of silently returning a
+        # None sentinel that would violate the required `domain_name: str` contract.
+        if name_el is None:
+            raise ValueError(
+                "Registry response is missing the mandatory <domain:name> element"
+            )
+
         result_data = {
-            "domain_name": name_el.text if name_el else None,
+            "domain_name": name_el.text,
             "sponsoring_client_id": cl_id_el.text if cl_id_el else None,
             "status": [
                 status.get("s") or status.text

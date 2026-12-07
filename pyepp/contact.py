@@ -503,10 +503,16 @@ class Contact(BaseCommand):
             else None
         )
 
+        # RFC 5733 §3.1.2: <contact:id> is mandatory in infData. A response missing it
+        # is a malformed registry response, so raise instead of silently returning a
+        # None sentinel that would violate the required `id: str` contract.
+        if id_el is None:
+            raise ValueError(
+                "Registry response is missing the mandatory <contact:id> element"
+            )
+
         result_data = {
-            # A missing <contact:id> yields None rather than an "" sentinel, so absent
-            # response data is reported consistently with every other parsed field.
-            "id": id_el.text if id_el else None,
+            "id": id_el.text,
             # RFC 5733 §4.2: Contact status identifiers are stored in the 's' attribute
             # (e.g. <contact:status s="linked"/>). Fall back to element text if 's' is missing.
             "status": [

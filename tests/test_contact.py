@@ -2408,8 +2408,8 @@ class ContactTest(unittest.TestCase):
         # The None organization default must not produce an <org> element.
         self.assertIsNone(BeautifulSoup(xml, "xml").find("org"))
 
-    def test_info_missing_id_is_none(self) -> None:
-        """A response without <contact:id> yields id=None, not an "" sentinel."""
+    def test_info_missing_id_raises(self) -> None:
+        """A response without the mandatory <contact:id> (RFC 5733 §3.1.2) raises ValueError."""
         contact = Contact(MagicMock(EppCommunicator))
         xml = (
             '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
@@ -2422,6 +2422,7 @@ class ContactTest(unittest.TestCase):
             raw_response=xml, result_data=None, dry_run=False,
             parsed_xml=BeautifulSoup(xml, "xml"),
         ))
-        result = contact.info("c1")
-        self.assertIsNone(result.result_data.id)
-        self.assertIsNone(result.result_data.email)
+        # <contact:id> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" id.
+        with self.assertRaisesRegex(ValueError, "<contact:id>"):
+            contact.info("c1")

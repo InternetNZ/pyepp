@@ -165,10 +165,16 @@ class Host(BaseCommand):
         up_id_el = info_el.find("upID")
         up_date_el = info_el.find("upDate")
 
+        # RFC 5732 §3.1.2: <host:name> is mandatory in infData. A response missing it
+        # is a malformed registry response, so raise instead of silently returning a
+        # None sentinel that would violate the required `host_name: str` contract.
+        if name_el is None:
+            raise ValueError(
+                "Registry response is missing the mandatory <host:name> element"
+            )
+
         result_data = {
-            # A missing <host:name> yields None rather than an "" sentinel, matching
-            # Domain.info() and every other absent response field.
-            "host_name": name_el.text if name_el else None,
+            "host_name": name_el.text,
             "status": [
                 status.get("s") or status.text
                 for status in info_el.find_all("status")

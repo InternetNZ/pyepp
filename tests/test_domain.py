@@ -1850,3 +1850,22 @@ class DomainTest(unittest.TestCase):
         )
         self.assertNotIn("<domain:registrant>", xml)
         self.assertIn("<domain:pw>pw</domain:pw>", xml)
+
+    def test_info_missing_name_raises(self) -> None:
+        """A response without the mandatory <domain:name> (RFC 5731 §3.1.2) raises ValueError."""
+        domain = Domain(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<domain:infData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">'
+            '<domain:roid>D1-REP</domain:roid>'
+            '</domain:infData></resData></response></epp>'
+        )
+        domain.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        # <domain:name> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" name.
+        with self.assertRaisesRegex(ValueError, "<domain:name>"):
+            domain.info("example.nz")
