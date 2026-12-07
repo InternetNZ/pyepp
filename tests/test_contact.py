@@ -2374,3 +2374,54 @@ class ContactTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             contact._data_to_dict(data)
+
+    def test_optional_fields_default_to_none(self) -> None:
+        """Optional dataclass fields default to None, not the old "" sentinel (API review 2.2)."""
+        contact = ContactData(id="c1")
+        for field in ("email", "phone", "fax", "password", "create_date",
+                      "create_client_id", "sponsoring_client_id",
+                      "update_client_id", "update_date"):
+            self.assertIsNone(getattr(contact, field), field)
+        self.assertIsNone(PostalInfoData(name="N").organization)
+        address = AddressData()
+        for field in ("street_1", "street_2", "street_3", "city",
+                      "country_code", "province", "postal_code"):
+            self.assertIsNone(getattr(address, field), field)
+
+    def test_update_none_street_omitted_but_empty_street_rendered(self) -> None:
+        """A None street is omitted from the XML; an explicit "" renders an empty element."""
+        contact = Contact(MagicMock(EppCommunicator))
+        contact.execute = MagicMock()
+        contact.update(ContactData(
+            id="c1",
+            postal_info=PostalInfoData(
+                name="N",
+                address=AddressData(street_1="s1", street_2="", city="C", country_code="NZ"),
+            ),
+        ))
+        xml = contact._prepare_command(
+            contact.execute.call_args.args[0], **contact.execute.call_args.kwargs
+        )
+        streets = BeautifulSoup(xml, "xml").find_all("street")
+        # street_1="s1" and street_2="" are rendered; street_3=None is omitted.
+        self.assertEqual([s.text for s in streets], ["s1", ""])
+        # The None organization default must not produce an <org> element.
+        self.assertIsNone(BeautifulSoup(xml, "xml").find("org"))
+
+    def test_info_missing_id_is_none(self) -> None:
+        """A response without <contact:id> yields id=None, not an "" sentinel."""
+        contact = Contact(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<contact:infData xmlns:contact="urn:ietf:params:xml:ns:contact-1.0">'
+            '<contact:roid>R-1</contact:roid>'
+            '</contact:infData></resData></response></epp>'
+        )
+        contact.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        result = contact.info("c1")
+        self.assertIsNone(result.result_data.id)
+        self.assertIsNone(result.result_data.email)

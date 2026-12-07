@@ -1831,3 +1831,22 @@ class DomainTest(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             Domain._normalize_contact_list(["c1", 123])  # type: ignore[list-item]
+
+    def test_domain_data_optional_fields_default_to_none(self) -> None:
+        """DomainData optional fields default to None, not "" (API review 2.2)."""
+        data = DomainData("example.nz")
+        for field in ("registrant", "sponsoring_client_id", "create_date",
+                      "create_client_id", "update_client_id", "update_date",
+                      "expiry_date", "transfer_date", "password"):
+            self.assertIsNone(getattr(data, field), field)
+
+    def test_create_with_none_registrant_omits_element(self) -> None:
+        """A None registrant default is omitted from the rendered create command."""
+        domain = Domain(MagicMock(EppCommunicator))
+        domain.execute = MagicMock()
+        domain.create(DomainData("example.nz", password="pw"))
+        xml = domain._prepare_command(
+            domain.execute.call_args.args[0], **domain.execute.call_args.kwargs
+        )
+        self.assertNotIn("<domain:registrant>", xml)
+        self.assertIn("<domain:pw>pw</domain:pw>", xml)

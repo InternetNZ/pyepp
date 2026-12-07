@@ -455,3 +455,26 @@ class HostTest(unittest.TestCase):
         """HostData create_client_id field."""
         data = HostData(host_name="ns1.example.com", create_client_id="client123")
         self.assertEqual(data.create_client_id, "client123")
+
+    def test_host_data_optional_fields_default_to_none(self) -> None:
+        """HostData optional fields default to None, not "" (API review 2.2)."""
+        data = HostData(host_name="ns1.example.nz")
+        for field in ("create_date", "create_client_id", "update_client_id", "update_date"):
+            self.assertIsNone(getattr(data, field), field)
+
+    def test_info_missing_name_is_none(self) -> None:
+        """A response without <host:name> yields host_name=None, not an "" sentinel."""
+        host = Host(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<host:infData xmlns:host="urn:ietf:params:xml:ns:host-1.0">'
+            '<host:roid>NS1-INZ</host:roid>'
+            '</host:infData></resData></response></epp>'
+        )
+        host.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        result = host.info("ns1.example.nz")
+        self.assertIsNone(result["result_data"].host_name)

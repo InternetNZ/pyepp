@@ -166,7 +166,9 @@ class Host(BaseCommand):
         up_date_el = info_el.find("upDate")
 
         result_data = {
-            "host_name": name_el.text if name_el else "",
+            # A missing <host:name> yields None rather than an "" sentinel, matching
+            # Domain.info() and every other absent response field.
+            "host_name": name_el.text if name_el else None,
             "status": [
                 status.get("s") or status.text
                 for status in info_el.find_all("status")
