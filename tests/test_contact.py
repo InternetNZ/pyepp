@@ -15,7 +15,7 @@ from pyepp.contact import (
     AddressData,
     Contact,
 )
-from pyepp.epp import EppCommunicator, EppResultData
+from pyepp.epp import EppCommunicator, EppMalformedResponseException, EppResultData
 
 
 class ContactTest(unittest.TestCase):
@@ -100,15 +100,17 @@ class ContactTest(unittest.TestCase):
         expected_result = {
             "id": "id",
             "status": None,
-            "create_date": "",
-            "create_client_id": "",
-            "sponsoring_client_id": "",
-            "update_client_id": "",
-            "update_date": "",
-            "phone": "",
-            "fax": "",
+            # Optional fields now default to None instead of "" (API review 2.2):
+            # "not provided" is distinguishable from an explicit empty string.
+            "create_date": None,
+            "create_client_id": None,
+            "sponsoring_client_id": None,
+            "update_client_id": None,
+            "update_date": None,
+            "phone": None,
+            "fax": None,
             "email": "email",
-            "password": "",
+            "password": None,
             "privacy": None,
         }
         self.assertDictEqual(result, expected_result)
@@ -981,7 +983,9 @@ class ContactTest(unittest.TestCase):
 
         contact.execute = MagicMock(return_value=execute_result)
         result = contact.info("inz-contact-1")
-        self.assertEqual(result.result_data.password, "")
+        # Missing <contact:pw> now yields None (the dataclass default) instead of
+        # the old "" sentinel, consistent with all other absent response fields.
+        self.assertIsNone(result.result_data.password)
 
     def test_data_to_dict_with_int_type(self) -> None:
         """_data_to_dict should correctly extract type='int' from postal_info."""
@@ -2370,3 +2374,77 @@ class ContactTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             contact._data_to_dict(data)
+
+    def test_optional_fields_default_to_none(self) -> None:
+        """Optional dataclass fields default to None, not the old "" sentinel (API review 2.2)."""
+        contact = ContactData(id="c1")
+        for field in ("email", "phone", "fax", "password", "create_date",
+                      "create_client_id", "sponsoring_client_id",
+                      "update_client_id", "update_date"):
+            self.assertIsNone(getattr(contact, field), field)
+        self.assertIsNone(PostalInfoData(name="N").organization)
+        address = AddressData()
+        for field in ("street_1", "street_2", "street_3", "city",
+                      "country_code", "province", "postal_code"):
+            self.assertIsNone(getattr(address, field), field)
+
+    def test_update_none_street_omitted_but_empty_street_rendered(self) -> None:
+        """A None street is omitted from the XML; an explicit "" renders an empty element."""
+        contact = Contact(MagicMock(EppCommunicator))
+        contact.execute = MagicMock()
+        contact.update(ContactData(
+            id="c1",
+            postal_info=PostalInfoData(
+                name="N",
+                address=AddressData(street_1="s1", street_2="", city="C", country_code="NZ"),
+            ),
+        ))
+        xml = contact._prepare_command(
+            contact.execute.call_args.args[0], **contact.execute.call_args.kwargs
+        )
+        streets = BeautifulSoup(xml, "xml").find_all("street")
+        # street_1="s1" and street_2="" are rendered; street_3=None is omitted.
+        self.assertEqual([s.text for s in streets], ["s1", ""])
+        # The None organization default must not produce an <org> element.
+        self.assertIsNone(BeautifulSoup(xml, "xml").find("org"))
+
+    def test_info_missing_id_raises(self) -> None:
+        """A response without the mandatory <contact:id> (RFC 5733 §3.1.2) raises ValueError."""
+        contact = Contact(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<contact:infData xmlns:contact="urn:ietf:params:xml:ns:contact-1.0">'
+            '<contact:roid>R-1</contact:roid>'
+            '</contact:infData></resData></response></epp>'
+        )
+        contact.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        # <contact:id> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" id.
+        with self.assertRaisesRegex(EppMalformedResponseException, "<contact:id>") as ctx:
+            contact.info("c1")
+        # The full result is attached so callers keep raw_response for registry reports,
+        # and the exception stays catchable as ValueError for backward compatibility.
+        self.assertIs(ctx.exception.result, contact.execute.return_value)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_info_empty_id_raises(self) -> None:
+        """An empty or whitespace-only <contact:id> is malformed and raises."""
+        contact = Contact(MagicMock(EppCommunicator))
+        for id_xml in ("<contact:id/>", "<contact:id>  </contact:id>"):
+            xml = (
+                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+                '<contact:infData xmlns:contact="urn:ietf:params:xml:ns:contact-1.0">'
+                f'{id_xml}<contact:roid>R-1</contact:roid>'
+                '</contact:infData></resData></response></epp>'
+            )
+            contact.execute = MagicMock(return_value=EppResultData(
+                code=1000, message="Command completed successfully", reason=None,
+                raw_response=xml, result_data=None, dry_run=False,
+                parsed_xml=BeautifulSoup(xml, "xml"),
+            ))
+            with self.assertRaises(EppMalformedResponseException):
+                contact.info("c1")

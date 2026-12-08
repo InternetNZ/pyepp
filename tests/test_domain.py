@@ -18,7 +18,7 @@ from pyepp.domain import (
     DNSSECAlgorithm,
     DigestTypeEnum,
 )
-from pyepp.epp import EppCommunicator, EppResultData
+from pyepp.epp import EppCommunicator, EppMalformedResponseException, EppResultData
 
 
 class DomainTest(unittest.TestCase):
@@ -1831,3 +1831,60 @@ class DomainTest(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             Domain._normalize_contact_list(["c1", 123])  # type: ignore[list-item]
+
+    def test_domain_data_optional_fields_default_to_none(self) -> None:
+        """DomainData optional fields default to None, not "" (API review 2.2)."""
+        data = DomainData("example.nz")
+        for field in ("registrant", "sponsoring_client_id", "create_date",
+                      "create_client_id", "update_client_id", "update_date",
+                      "expiry_date", "transfer_date", "password"):
+            self.assertIsNone(getattr(data, field), field)
+
+    def test_create_with_none_registrant_omits_element(self) -> None:
+        """A None registrant default is omitted from the rendered create command."""
+        domain = Domain(MagicMock(EppCommunicator))
+        domain.execute = MagicMock()
+        domain.create(DomainData("example.nz", password="pw"))
+        xml = domain._prepare_command(
+            domain.execute.call_args.args[0], **domain.execute.call_args.kwargs
+        )
+        self.assertNotIn("<domain:registrant>", xml)
+        self.assertIn("<domain:pw>pw</domain:pw>", xml)
+
+    def test_info_missing_name_raises(self) -> None:
+        """A response without the mandatory <domain:name> (RFC 5731 §3.1.2) raises ValueError."""
+        domain = Domain(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<domain:infData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">'
+            '<domain:roid>D1-REP</domain:roid>'
+            '</domain:infData></resData></response></epp>'
+        )
+        domain.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        # <domain:name> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" name.
+        with self.assertRaisesRegex(EppMalformedResponseException, "<domain:name>") as ctx:
+            domain.info("example.nz")
+        self.assertIs(ctx.exception.result, domain.execute.return_value)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_info_empty_name_raises(self) -> None:
+        """An empty <domain:name/> is malformed and raises."""
+        domain = Domain(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<domain:infData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">'
+            '<domain:name/><domain:roid>D1-REP</domain:roid>'
+            '</domain:infData></resData></response></epp>'
+        )
+        domain.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        with self.assertRaises(EppMalformedResponseException):
+            domain.info("example.nz")

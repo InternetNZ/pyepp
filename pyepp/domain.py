@@ -21,7 +21,7 @@ from pyepp.command_templates import (
     DOMAIN_RESTORE_REPORT_XML,
 )
 from pyepp import helper
-from pyepp.epp import EppResultCode
+from pyepp.epp import EppMalformedResponseException, EppResultCode
 
 
 class DNSSECAlgorithm(IntEnum):
@@ -143,23 +143,27 @@ class DSRecordData:
 class DomainData:
     """Domain name dataclass."""
 
+    # Optional fields default to None (not "") so that "field not provided" and
+    # "explicitly empty string" remain distinguishable. None values are stripped
+    # before template rendering, and "" / None are both falsy in Jinja conditions,
+    # so rendered XML is unchanged.
     # pylint: disable=too-many-instance-attributes
     domain_name: str
     period: Optional[int] = None
-    registrant: Optional[str] = ""
+    registrant: Optional[str] = None
     admin: Optional[Union[list[str], tuple[str, ...], str]] = None
     tech: Optional[Union[list[str], tuple[str, ...], str]] = None
-    sponsoring_client_id: Optional[str] = ""
+    sponsoring_client_id: Optional[str] = None
     billing: Optional[Union[list[str], tuple[str, ...], str]] = None
     status: Optional[list[str]] = None
     host: Optional[list[str]] = None
-    create_date: Optional[str] = ""
-    create_client_id: Optional[str] = ""
-    update_client_id: Optional[str] = ""
-    update_date: Optional[str] = ""
-    expiry_date: Optional[str] = ""
-    transfer_date: Optional[str] = ""
-    password: Optional[str] = ""
+    create_date: Optional[str] = None
+    create_client_id: Optional[str] = None
+    update_client_id: Optional[str] = None
+    update_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    transfer_date: Optional[str] = None
+    password: Optional[str] = None
     dns_sec: Optional[Union[list[DSRecordData], DSRecordData]] = None
 
 
@@ -467,6 +471,7 @@ class Domain(BaseCommand):
 
         :return: Result object
         :rtype: EppResultData
+        :raises EppMalformedResponseException: If a successful response lacks the mandatory <domain:name> element
         """
         result = self.execute(
             DOMAIN_INFO_XML,
@@ -527,8 +532,19 @@ class Domain(BaseCommand):
         tr_date_el = info_el.find("trDate")
         pw_el = info_el.find("pw")
 
+        # RFC 5731 §3.1.2: <domain:name> is mandatory in infData. A response missing it,
+        # or carrying an empty/whitespace-only value, is a malformed registry response,
+        # so raise instead of returning a None/"" value that would violate the required
+        # `domain_name: str` contract. EppMalformedResponseException carries the result so the
+        # caller keeps raw_response / server_transaction_id for reporting to the registry.
+        if name_el is None or not (name_el.text or "").strip():
+            raise EppMalformedResponseException(
+                "Registry response is missing the mandatory <domain:name> element",
+                result=result,
+            )
+
         result_data = {
-            "domain_name": name_el.text if name_el else None,
+            "domain_name": name_el.text,
             "sponsoring_client_id": cl_id_el.text if cl_id_el else None,
             "status": [
                 status.get("s") or status.text

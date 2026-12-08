@@ -25,7 +25,7 @@ All AI coding agents working on PyEPP must adhere to these core rules:
 - `pyepp/`: Core library source code.
   - `base_command.py`: `BaseCommand` base class providing XML template rendering via Jinja2, automatic `client_transaction_id` generation, and command execution. Defines `ErrorCodeInResultException`.
   - `command_templates.py`: EPP XML Jinja2 templates; thread-safe template cache (`get_compiled_template`, `clear_template_cache`) with dynamic LRU eviction and credential isolation.
-  - `epp.py`: Transport communicator (`EppCommunicator`) for TLS/TCP sockets, RFC 5734 32-bit length prefix framing, context manager lifecycle (`with EppCommunicator(...)`), XML credential masking (`mask_sensitive_xml`), DoS protection limits, result encapsulation (`EppResultData` with `parsed_xml` for single-pass parsing), result codes (`EppResultCode`), and exceptions (`EppCommunicatorException`, `EppDryRunException`, `EppTransactionMismatchException`).
+  - `epp.py`: Transport communicator (`EppCommunicator`) for TLS/TCP sockets, RFC 5734 32-bit length prefix framing, context manager lifecycle (`with EppCommunicator(...)`), XML credential masking (`mask_sensitive_xml`), DoS protection limits, result encapsulation (`EppResultData` with `parsed_xml` for single-pass parsing), result codes (`EppResultCode`), and exceptions (`EppCommunicatorException`, `EppDryRunException`, `EppTransactionMismatchException`, `EppMalformedResponseException`).
   - `domain.py`: Domain mapping commands (`check`, `info`, `create`, `delete`, `renew`, `transfer`, `update`, `restore`, `restore_report`) and DNSSEC dataclasses (`DomainData`, `DSRecordData`, `DSRecordKeyData`, `DNSKeyFlagEnum`, `DigestTypeEnum`, `DNSSECAlgorithm`).
   - `contact.py`: Contact mapping commands (`check`, `info`, `create`, `delete`, `update`), dataclasses (`ContactData`, `PostalInfoData`, `PostalInfoTypeEnum`, `AddressData`), RFC 5733 §2.9 privacy disclosure redaction, and street continuity validation.
   - `host.py`: Host mapping commands (`check`, `info`, `create`, `delete`, `update`) and dataclasses (`HostData`, `IPAddressData`).
@@ -54,6 +54,7 @@ All AI coding agents working on PyEPP must adhere to these core rules:
 - `.coveragerc`: Coverage configuration (`fail_under=85`, branch coverage enabled, omits `pyepp/cli/*`).
 - `requirements.txt`: Production dependencies.
 - `requirements.dev.txt`: Development dependencies.
+- `CHANGELOG.md`: Notable changes per release; must be updated after each change (see Conventions & Git Flow).
 
 ## Technologies
 
@@ -120,6 +121,7 @@ Before submitting changes, ensure all quality checks pass using the provided scr
   - `main`: Production-ready branch. Releases targeting `main` auto-publish to PyPI.
   - Feature/bugfix branches should be branched from and merged via pull requests.
 - **Versioning:** Dynamic version managed in `pyepp/__init__.__version__`.
+- **Changelog:** Update `CHANGELOG.md` after each change, recording notable changes under the appropriate version section (Keep a Changelog format: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`).
 - **Documentation:** Keep documentation up to date in `docs/` (`.rst` files) when altering APIs or CLI options.
 - **Tests:** Maintain high test coverage; new features or bug fixes must include corresponding tests under `tests/`.
 

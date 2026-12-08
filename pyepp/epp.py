@@ -330,6 +330,20 @@ class EppTransactionMismatchException(EppCommunicatorException):
         self.received_transaction_id = received_transaction_id
 
 
+class EppMalformedResponseException(EppCommunicatorException, ValueError):
+    """Exception raised when a successful registry response lacks a mandatory element.
+
+    Distinguishes malformed server data from invalid caller input (plain ValueError)
+    and carries the full result so callers can still inspect raw_response and
+    server_transaction_id when reporting the problem to the registry. It also
+    subclasses ValueError so existing ``except ValueError`` handlers keep working.
+    """
+
+    def __init__(self, message: str, result: Optional[EppResultData] = None) -> None:
+        super().__init__(message)
+        self.result = result
+
+
 def _create_connection(
     address: tuple[str, int], timeout: float
 ) -> socket.socket:

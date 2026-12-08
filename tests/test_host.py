@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 from pyepp.host import Host, HostData, IPAddressData
 from pyepp.command_templates import HOST_CREATE_XML
-from pyepp.epp import EppCommunicator, EppResultData
+from pyepp.epp import EppCommunicator, EppMalformedResponseException, EppResultData
 
 
 class HostTest(unittest.TestCase):
@@ -455,3 +455,47 @@ class HostTest(unittest.TestCase):
         """HostData create_client_id field."""
         data = HostData(host_name="ns1.example.com", create_client_id="client123")
         self.assertEqual(data.create_client_id, "client123")
+
+    def test_host_data_optional_fields_default_to_none(self) -> None:
+        """HostData optional fields default to None, not "" (API review 2.2)."""
+        data = HostData(host_name="ns1.example.nz")
+        for field in ("create_date", "create_client_id", "update_client_id", "update_date"):
+            self.assertIsNone(getattr(data, field), field)
+
+    def test_info_missing_name_raises(self) -> None:
+        """A response without the mandatory <host:name> (RFC 5732 §3.1.2) raises ValueError."""
+        host = Host(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<host:infData xmlns:host="urn:ietf:params:xml:ns:host-1.0">'
+            '<host:roid>NS1-INZ</host:roid>'
+            '</host:infData></resData></response></epp>'
+        )
+        host.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        # <host:name> is mandatory in infData; its absence is a malformed
+        # registry response and must not silently produce a None/"" name.
+        with self.assertRaisesRegex(EppMalformedResponseException, "<host:name>") as ctx:
+            host.info("ns1.example.nz")
+        self.assertIs(ctx.exception.result, host.execute.return_value)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_info_empty_name_raises(self) -> None:
+        """An empty <host:name/> is malformed and raises."""
+        host = Host(MagicMock(EppCommunicator))
+        xml = (
+            '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><resData>'
+            '<host:infData xmlns:host="urn:ietf:params:xml:ns:host-1.0">'
+            '<host:name/><host:roid>NS1-INZ</host:roid>'
+            '</host:infData></resData></response></epp>'
+        )
+        host.execute = MagicMock(return_value=EppResultData(
+            code=1000, message="Command completed successfully", reason=None,
+            raw_response=xml, result_data=None, dry_run=False,
+            parsed_xml=BeautifulSoup(xml, "xml"),
+        ))
+        with self.assertRaises(EppMalformedResponseException):
+            host.info("ns1.example.nz")

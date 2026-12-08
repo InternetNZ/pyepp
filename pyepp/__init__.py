@@ -2,7 +2,7 @@
 PyEPP Package
 """
 
-__version__ = "0.6.3"
+__version__ = "0.6.5"
 
 from pyepp.epp import (
     EppCommunicator,
@@ -10,6 +10,7 @@ from pyepp.epp import (
     EppCommunicatorException,
     EppDryRunException,
     EppTransactionMismatchException,
+    EppMalformedResponseException,
     EppResultData,
 )
 from pyepp.contact import (
