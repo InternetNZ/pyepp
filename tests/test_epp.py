@@ -9,6 +9,7 @@ import sys
 import struct
 import socket
 import ssl
+import warnings
 
 from pyepp.command_templates import LOGIN_XML
 from pyepp.profiles import Profile
@@ -558,6 +559,32 @@ class EppCommunicatorTest(unittest.TestCase):
 
         mock_create_conn.assert_called_once_with(('2001:db8::1', 700), timeout=5.0)
         mock_context.wrap_socket.assert_called_once_with(mock_sock, server_hostname='2001:db8::1')
+
+    @patch('pyepp.epp._create_connection')
+    def test_connect_enforces_tls12_floor_without_deprecated_options(self, mock_create_conn):
+        """Regression guard: connect() must keep the TLS 1.2 floor and emit no DeprecationWarning.
+
+        Unlike the other connect tests, this one deliberately uses a REAL
+        ssl.SSLContext instead of a MagicMock: the DeprecationWarning for the
+        deprecated ssl.OP_NO_TLSv1/OP_NO_TLSv1_1 bits is raised by the real
+        SSLContext.options setter, which a mock silently absorbs. With
+        DeprecationWarnings promoted to errors, reintroducing the deprecated
+        options fails this test; the minimum_version assertion catches a
+        lowered (or removed) protocol floor.
+        """
+        epp = EppCommunicator('localhost', '700', dry_run=False)
+        mock_create_conn.return_value = MagicMock()
+        mock_wrapped_sock = MagicMock()
+        epp._read = MagicMock(return_value=b'greeting')
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', DeprecationWarning)
+            # The real context.wrap_socket() would attempt a TLS handshake on
+            # the mock socket, so stub only that method on the real class.
+            with patch.object(ssl.SSLContext, 'wrap_socket', return_value=mock_wrapped_sock):
+                epp.connect()
+
+        self.assertEqual(epp._context.minimum_version, ssl.TLSVersion.TLSv1_2)
 
     def test_read_empty_chunk(self):
         self.epp._ssl_socket = MagicMock()
