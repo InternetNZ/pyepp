@@ -3,6 +3,7 @@ Helper unit tests
 """
 import string
 import unittest
+import warnings
 
 from pyepp import helper
 
@@ -13,6 +14,14 @@ class HelperTest(unittest.TestCase):
         result = helper.xml_pretty(xml_content)
         self.assertIn("<?xml version=\"1.0\" encoding=\"utf-8\"?>", result)
         self.assertIn("<test>\n", result)
+
+    def test_beautify_xml_emits_no_deprecation_warning(self) -> None:
+        # Regression guard: bs4 >= 4.13 removed the `pretty_print` argument of
+        # BeautifulSoup.decode; xml_pretty() must use the supported
+        # `indent_level=0` argument so no DeprecationWarning is raised.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            helper.xml_pretty(b"<test><node>1</node></test>")
 
     def test_generate_password_default_length(self) -> None:
         password = helper.generate_password()

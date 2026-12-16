@@ -900,8 +900,11 @@ class EppCommunicator:
 
         try:
             self._context = ssl.create_default_context()
+            # Enforce a TLS 1.2 protocol floor, which already rejects obsolete
+            # TLS 1.0/1.1 servers. The equivalent ssl.OP_NO_TLSv1/OP_NO_TLSv1_1
+            # options are deprecated (Python DeprecationWarning) and redundant
+            # once minimum_version is set, so they are not used here.
             self._context.minimum_version = ssl.TLSVersion.TLSv1_2
-            self._context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1
             self._context.load_default_certs()
             if self._client_cert and self._client_key:
                 self._context.load_cert_chain(
