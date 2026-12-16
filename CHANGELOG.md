@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `helper.xml_pretty()` now calls `BeautifulSoup.decode(indent_level=0)`
+  instead of the removed `pretty_print=True` argument (deprecated as of
+  bs4 4.13.0), eliminating a `DeprecationWarning` during test runs. The
+  rendered output is unchanged.
+- Removed the redundant, deprecated `ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1`
+  options from the TLS context in `EppCommunicator.connect()`. The existing
+  `minimum_version = TLSv1_2` setting already enforces the same TLS 1.2
+  protocol floor, and the `OP_NO_TLS*` options raise a `DeprecationWarning`.
+
 ## [0.6.5] - 2026-12-08
 
 ### Added

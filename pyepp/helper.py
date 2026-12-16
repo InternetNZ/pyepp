@@ -33,4 +33,7 @@ def xml_pretty(bxml: Union[bytes, str]) -> str:
     :return: xml in string
     """
     xml_str = BeautifulSoup(bxml, "xml")
-    return xml_str.decode(pretty_print=True)
+    # bs4 >= 4.13 removed the `pretty_print` argument from BeautifulSoup.decode
+    # (deprecated, mapped to `indent_level`); `indent_level=0` enables pretty
+    # printing and `None` disables it. Use the supported argument directly.
+    return xml_str.decode(indent_level=0)
