@@ -50,6 +50,7 @@ PASSWORD_TAG_FALLBACK_REGEX = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 PASSWORD_TAG_REGEX = PASSWORD_TAG_FALLBACK_REGEX
+LOGIN_LIKE_TAG_REGEX = re.compile(r"<\s*(?:[\w.-]+:)?(?:login|newPW)\b", re.IGNORECASE)
 
 rotation_logger = logging.getLogger("pyepp.rotation")
 
@@ -58,6 +59,8 @@ def validate_new_password(value: str) -> None:
     """Reject passwords that would change under RFC 5730 pwType normalization."""
     if not value.strip():
         raise ValueError("new_password must not be empty.")
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value):
+        raise ValueError("new_password contains a character forbidden in XML 1.0.")
     if value != XML_WHITESPACE_REGEX.sub(" ", value).strip(" "):
         raise ValueError("new_password must not contain leading, trailing or repeated "
                          "spaces, tabs or line breaks.")
@@ -867,8 +870,8 @@ class EppCommunicator:
         if self._dry_run:
             masked = mask_sensitive_xml(cmd)
             logging.debug("Dry run - command not sent to server:\n%s", masked)
-            # Keep credentials out of both the raw and parsed login preview.
-            if self._extract_login_info(cmd) is not None:
+            # Mask login-like input even when it is not a complete login command.
+            if LOGIN_LIKE_TAG_REGEX.search(cmd):
                 return masked.encode("utf-8")
             return cmd.encode("utf-8")
 
@@ -1064,8 +1067,9 @@ class EppCommunicator:
 
         if self._is_logout_command(cmd):
             self.disconnect()
-        else:
-            self._sync_login_state(cmd, EppResultCode.SUCCESS.value)
+        elif self._extract_login_info(cmd) is not None:
+            # Simulate session status without changing live credentials or extensions.
+            self._logged_in = True
 
         # Return simulated success result with dry_run flag set to True
         return EppResultData(
@@ -1225,8 +1229,8 @@ class EppCommunicator:
         try:
             result = self.execute(command)
         except BaseException as exc:
-            # An interrupted read can leave an unread reply on the stream.
-            if not isinstance(exc, Exception):
+            # A missing login verdict leaves the stream unsafe to reuse.
+            if live_login or not isinstance(exc, Exception):
                 self.disconnect()
             if new_password and live_login:
                 self.rotation_uncertain = True
@@ -1241,6 +1245,8 @@ class EppCommunicator:
 
         if result.code == EppResultCode.SUCCESS.value:
             self._logged_in = True
+            if self._dry_run:
+                return result
             self._user = user
             self.rotation_uncertain = False
             # Use the accepted rotation on subsequent logins.

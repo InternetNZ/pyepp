@@ -934,6 +934,23 @@ server = epp.incomplete.net.nz
             "ote_user", "ote_secret_password", new_password=None, extensions=cli_obj.extensions
         )
 
+    def test_simulated_extensions_are_absent_from_live_login(self) -> None:
+        cli_obj = self._create_mock_cli(dry_run=True)
+        cli_obj.extensions = None
+        cli_obj.epp = EppCommunicator("localhost", "700", dry_run=True)
+        cli_obj.execute(
+            "<epp><command><login><clID>other</clID><pw>oldpass1</pw>"
+            "<svcs><svcExtension><extURI>urn:fake:sim-1.0</extURI></svcExtension></svcs>"
+            "</login></command></epp>"
+        )
+        with patch.object(cli_obj.epp, "connect"), patch.object(
+            cli_obj.epp, "execute", return_value=MagicMock(code=1000)
+        ) as execute:
+            execute_shell_line(cli_obj, "set dry-run off")
+        execute.assert_called_once()
+        self.assertIn("<clID>ote_user</clID>", execute.call_args.args[0])
+        self.assertNotIn("urn:fake:sim-1.0", execute.call_args.args[0])
+
     def test_reconnect_reports_prompt_errors(self) -> None:
         cli_obj = self._create_mock_cli()
         cli_obj.prompt_new_password = True
@@ -963,7 +980,9 @@ server = epp.incomplete.net.nz
             )
 
         with patch.object(cli_obj.epp, "execute", side_effect=fake_execute):
-            cli_obj.execute("<epp><command><login/></command></epp>")
+            cli_obj.execute(
+                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><login/></command></epp>'
+            )
 
         self.assertEqual(cli_obj.user, "new_xml_user")
         self.assertEqual(cli_obj.password, "new_xml_password")

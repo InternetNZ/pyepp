@@ -20,13 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Dry-run login results mask both passwords. `login()` validates new
-  passwords against RFC 5730. If a rotation reply is lost, the shell warns
-  and stops automatic login attempts until credentials are reloaded.
+- Dry-run previews mask login passwords even in incomplete XML.
+- `login()` rejects invalid XML characters in new passwords. A lost rotation
+  reply closes the connection and pauses automatic shell login attempts.
 
 ### Fixed
 
-- Simulated raw logins preserve shell credentials for later live connections.
+- Live `run` validates the EPP command or hello before prompting or connecting.
+- Simulated logins preserve credentials and extensions for live connections.
 - Starting the shell with `--dry-run` now discards `--new-password` so
   `set dry-run off` cannot trigger an unintended password change.
 - Removed the unrecognized `suggestion-mode` option from `pylintrc`, which

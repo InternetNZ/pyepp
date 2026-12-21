@@ -1407,23 +1407,58 @@ class EppContextManagerTest(unittest.TestCase):
         self.assertEqual(epp._password, 'passA')
 
     def test_dry_run_login_masks_both_passwords(self):
-        epp = EppCommunicator('localhost', '700', dry_run=True)
-        result = epp.login('user', 'oldSecret', new_password='newSecret')
+        epp = EppCommunicator('localhost', '700', dry_run=True, user='stored', password='storedPass')
+        result = epp.login('user', 'oldSecret', extensions=['urn:sim'], new_password='newSecret')
+        self.assertTrue(epp.is_logged_in)
+        self.assertEqual((epp.user, epp._password, epp._extensions), ('stored', 'storedPass', []))
         self.assertIn('<pw>***</pw>', result.raw_response)
         self.assertIn('<newPW>***</newPW>', result.raw_response)
         for output in (str(result), str(result.to_dict()), str(result.parsed_xml)):
             self.assertNotIn('oldSecret', output)
             self.assertNotIn('newSecret', output)
 
+    def test_dry_run_masks_passwords_without_a_login_envelope(self):
+        epp = EppCommunicator('localhost', '700', dry_run=True)
+        for xml in ('<login><pw>OldSecret1</pw><newPW>NewSecret1</newPW></login>',
+                    '<command><pw>OldSecret1</pw><newPW>NewSecret1'):
+            with self.subTest(xml=xml):
+                result = epp.execute(xml)
+                self.assertIn('***', result.raw_response)
+                self.assertNotIn('Secret1', str(result.to_dict()))
+                self.assertNotIn('Secret1', str(result.parsed_xml))
+
+    def test_dry_run_keeps_auth_info_in_non_login_preview(self):
+        epp = EppCommunicator('localhost', '700', dry_run=True)
+        result = epp.execute('<authInfo><domain:pw>AuthSecret1</domain:pw></authInfo>')
+        self.assertIn('AuthSecret1', result.raw_response)
+
+    def test_rotation_parse_failure_disconnects_before_reentry(self):
+        epp = EppCommunicator('localhost', '700', user='user', password='original')
+        epp.greeting = b'greeting'
+        sock = epp._ssl_socket = MagicMock()
+        with patch.object(epp, 'execute', side_effect=ValueError('malformed reply')):
+            with self.assertLogs('pyepp.rotation'), self.assertRaisesRegex(ValueError, 'malformed reply'):
+                epp.login('user', 'original', new_password='proposed')
+        sock.close.assert_called_once()
+        self.assertTrue(epp.rotation_uncertain)
+        self.assertFalse(epp.is_connected)
+        self.assertFalse(epp.is_logged_in)
+        with patch.object(epp, 'connect') as connect, patch.object(epp, 'login') as login:
+            with epp:
+                connect.assert_called_once()
+                login.assert_called_once_with('user', 'original', [])
+
     def test_login_rejects_invalid_new_password_before_execution(self):
         epp = EppCommunicator('localhost', '700', user='user', password='original')
         with patch.object(epp, 'execute') as execute:
             for value in ('', '  ', '\t', ' abcdef', 'abcdef ', 'abc  def', 'abc\tdef', 'abc\ndef',
-                          'short', '12345678901234567'):
+                          'short', '12345678901234567', 'valid\x0b123', 'valid\x00123',
+                          'valid\ud800123', 'valid\ufffe123', 'valid\uffff123'):
                 with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'new_password'):
                     epp.login('user', 'original', new_password=value)
             execute.assert_not_called()
         self.assertEqual(epp._password, 'original')
+        self.assertFalse(epp.rotation_uncertain)
 
     def test_interrupted_rotation_warns_disconnects_and_reauthenticates(self):
         epp = EppCommunicator('localhost', '700', user='user', password='original')
@@ -1952,7 +1987,7 @@ class EppContextManagerTest(unittest.TestCase):
         self.assertFalse(epp.is_logged_in)
 
     def test_raw_login_dry_run_synchronizes_state(self):
-        """Raw login XML in dry_run mode synchronizes authentication state and triggers logout on exit."""
+        """A simulated login changes session status without replacing live settings."""
         epp = EppCommunicator('localhost', '700', dry_run=True)
         raw_login_xml = (
             '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><login>'
@@ -1963,7 +1998,8 @@ class EppContextManagerTest(unittest.TestCase):
             self.assertFalse(epp.is_logged_in)
             epp.execute(raw_login_xml)
             self.assertTrue(epp.is_logged_in)
-            self.assertEqual(epp.user, 'dryRawUser')
+            self.assertIsNone(epp.user)
+            self.assertIsNone(epp._password)
 
         self.assertFalse(epp.is_logged_in)
 

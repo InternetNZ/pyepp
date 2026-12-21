@@ -461,7 +461,11 @@ def run_xml(ctx, xml):
     XML: path to an XML file
     """
     xml_command = xml.read()
-    result = ctx.obj.execute(xml_command.decode("utf-8"))
+    try:
+        command = xml_command.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise click.UsageError("Expected a UTF-8 EPP command.") from exc
+    result = ctx.obj.execute(command)
     utils.echo(result)
 
 

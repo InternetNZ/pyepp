@@ -1527,6 +1527,67 @@ class CliConfigTest(unittest.TestCase):
         self.assertNotIn("secret123", result.output)
         self.assertNotIn("firstTry", result.output)
 
+    def test_run_rejects_invalid_xml_before_rotation(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        envelope = '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">{}</epp>'
+        for xml in (
+            "", "<not-epp", b"\xff", "<other><command/></other>",
+            envelope.format("<response/>"), envelope.format("<command/>"),
+            envelope.format("<hello><poll/></hello>"),
+            envelope.format("<command><poll/></command><command><poll/></command>"),
+            "<!DOCTYPE epp>" + envelope.format("<command><poll/></command>"),
+        ):
+            for option in (["--prompt-new-password"], ["--new-password", "NewSecret1!"]):
+                with self.subTest(xml=xml, option=option), patch("click.prompt") as prompt, patch.object(
+                    EppCommunicator, "connect"
+                ) as connect, patch.object(EppCommunicator, "login") as login:
+                    result = CliRunner().invoke(pyepp_cli, args + option + ["run", "-"], input=xml)
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertIn("EPP", result.output)
+                    prompt.assert_not_called()
+                    connect.assert_not_called()
+                    login.assert_not_called()
+
+    def test_run_valid_prefixed_command_rotates_and_preserves_xml(self) -> None:
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<e:epp xmlns:e="urn:ietf:params:xml:ns:epp-1.0"><e:command>'
+               '<e:poll op="req"/></e:command></e:epp>')
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+                "--new-password", "NewSecret1!", "run", "-"]
+        with patch.object(EppCommunicator, "connect"), patch.object(
+            EppCommunicator, "login"
+        ) as login, patch.object(PyEppCli, "logout"), patch.object(
+            EppCommunicator, "execute",
+            return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
+        ) as execute:
+            result = CliRunner().invoke(pyepp_cli, args, input=xml)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(login.call_args.kwargs["new_password"], "NewSecret1!")
+        execute.assert_called_once_with(xml)
+
+    def test_run_accepts_hello(self) -> None:
+        xml = '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><hello/></epp>'
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+                "run", "-"]
+        with patch.object(EppCommunicator, "connect"), patch.object(
+            EppCommunicator, "login"
+        ), patch.object(PyEppCli, "logout"), patch.object(
+            EppCommunicator, "execute",
+            return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
+        ) as execute:
+            result = CliRunner().invoke(pyepp_cli, args, input=xml)
+        self.assertEqual(result.exit_code, 0, result.output)
+        execute.assert_called_once_with(xml)
+
+    def test_run_dry_run_masks_fragment(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+                "--dry-run", "run", "-"]
+        xml = "<login><pw>OldSecret1</pw><newPW>NewSecret1</newPW></login>"
+        result = CliRunner().invoke(pyepp_cli, args, input=xml)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("Secret1", result.output)
+        self.assertEqual(result.output.count("***"), 2)
+
     def test_invalid_contact_cannot_trigger_password_rotation(self) -> None:
         args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
         command = [

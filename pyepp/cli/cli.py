@@ -9,6 +9,7 @@ import pprint
 from types import SimpleNamespace
 
 import click
+from lxml import etree
 
 from pyepp.epp import validate_new_password
 from pyepp.helper import xml_pretty
@@ -19,6 +20,33 @@ from pyepp import (
     EppResultData,
 )
 from pyepp.cli.utils import format_table, format_tsv
+
+
+def _validate_raw_command(xml: bytes) -> None:
+    """Check the EPP envelope before opening a live session."""
+    parser = etree.XMLParser(
+        resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True
+    )
+    try:
+        root = etree.fromstring(xml, parser)
+    except etree.XMLSyntaxError as exc:
+        raise click.UsageError("Expected a well-formed EPP command.") from exc
+
+    namespace = "{urn:ietf:params:xml:ns:epp-1.0}"
+    child = root[0] if len(root) == 1 else None
+    if (
+        root.getroottree().docinfo.doctype
+        or root.tag != namespace + "epp"
+        or child is None
+        # Also accept the RFC 5730 <hello/> element.
+        or not (
+            (child.tag == namespace + "command" and len(child))
+            or (child.tag == namespace + "hello" and not len(child))
+        )
+    ):
+        raise click.UsageError(
+            "Expected an EPP envelope with one non-empty command or a hello."
+        )
 
 
 def login_logout(func):
@@ -299,9 +327,14 @@ class PyEppCli:
 
         return output
 
+    def execute(self, cmd: str):
+        if not self.dry_run:
+            _validate_raw_command(cmd.encode("utf-8"))
+        return self._execute_raw(cmd)
+
     @login_logout
-    def execute(self, *args, **kwargs):
-        result = self.epp.execute(*args, **kwargs)
+    def _execute_raw(self, cmd: str):
+        result = self.epp.execute(cmd)
         # Never carry simulated raw login credentials into a live shell session.
         if not result.dry_run and getattr(self.epp, "is_logged_in", False):
             if getattr(self.epp, "_user", None) is not None:

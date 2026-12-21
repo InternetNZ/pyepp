@@ -14,7 +14,7 @@ Rotating a password
 Use a profile with the current credentials for a registry that supports password
 rotation. The CLI validates the command, then asks you to enter the new password
 twice without echoing it before connecting to the registry. Use 6 to 16 characters
-with no leading, trailing or repeated spaces, tabs or line breaks.
+valid in XML 1.0 with no leading, trailing or repeated spaces, tabs or line breaks.
 
 .. code-block:: console
 
@@ -30,6 +30,18 @@ profile, then run ``use ote`` to reload it or restart with verified credentials.
 
 If the new password fails validation at shell startup, run ``reconnect`` to
 try again. Ctrl+C at the startup prompt cancels the invocation.
+
+Running raw XML
+---------------
+
+Before a live login, ``pyepp run`` checks for a well-formed UTF-8 document
+with one non-empty ``<command>`` or an empty ``<hello/>`` inside ``<epp>`` in the
+``urn:ietf:params:xml:ns:epp-1.0`` namespace. Documents with a DTD are rejected.
+The registry still validates the command payload after login.
+
+Dry-run previews also accept XML fragments. They mask ``pw`` and ``newPW``
+elements in login input, even when incomplete, and keep simulated credentials
+and extensions out of live sessions. Other commands are shown unchanged.
 
 How to get help
 ---------------

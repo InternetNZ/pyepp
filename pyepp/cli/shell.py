@@ -737,14 +737,14 @@ def _set_dry_run(cli_obj, val: str) -> None:
             cli_obj.epp._dry_run = True  # pylint: disable=protected-access
         utils.echo(click.style("Dry-run mode enabled.", fg="yellow"))
     elif val.lower() in ("off", "false", "0", "no"):
-        # Only tear down and reconnect when transitioning out of dry-run mode or when disconnected,
-        # so disabling an already-disabled dry-run does not drop an active live EPP session.
-        was_dry_run = bool(cli_obj.dry_run)
+        # Close simulated sessions before enabling live transport.
+        reconnect = cli_obj.dry_run or not getattr(cli_obj.epp, "is_logged_in", False)
+        if reconnect:
+            _safe_close_session(cli_obj)
         cli_obj.dry_run = False
         cli_obj.epp._dry_run = False  # pylint: disable=protected-access
         utils.echo(click.style("Dry-run mode disabled.", fg="green"))
-        if was_dry_run or not getattr(cli_obj.epp, "is_logged_in", False):
-            _safe_close_session(cli_obj)
+        if reconnect:
             _connect_and_login(cli_obj)
     else:
         utils.echo(click.style("Usage: set dry-run <on|off>", fg="yellow"), err=True)
