@@ -4,6 +4,8 @@ CLI base module and decorator unit tests.
 import logging
 import os
 import pprint
+import re
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -25,8 +27,28 @@ from pyepp.host import HostData, IPAddressData
 from pyepp.cli.cli import PyEppCli, login_logout
 from pyepp.cli.utils import format_table, format_tsv
 from pyepp.cli.__main__ import pyepp_cli, load_config, CONTEXT_SETTINGS
-from pyepp.epp import EppCommunicatorException
+from pyepp.epp import EppCommunicator, EppCommunicatorException
 from pyepp.profiles import _clear_warned_permission_paths
+
+
+class _DynamicStderrHandler(logging.StreamHandler):
+    """StreamHandler that resolves sys.stderr at emit time.
+
+    A StreamHandler created at import time keeps a reference to the sys.stderr
+    that existed at that moment, bypassing CliRunner's per-invocation capture
+    buffer. This handler instead writes to whatever sys.stderr is active when
+    the record is emitted, so log records emitted during a CLI invocation are
+    captured into result.stderr exactly like a real process stderr handler.
+    """
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, value):
+        # Intentionally ignored: the stream is resolved dynamically at emit.
+        pass
 
 
 class DummyCli:
@@ -338,6 +360,88 @@ class PyEppCliSessionTest(unittest.TestCase):
             with self.assertRaises(click.Abort):
                 cli.hello()
             mock_disc.assert_called_once()
+
+    def test_pyepp_cli_login_passes_new_password_and_syncs_on_success(self) -> None:
+        """Verify login() forwards new_password and syncs/clears it after a successful rotation."""
+        cli = PyEppCli(
+            "localhost", "700", None, None, "user", "pass", [],
+            output_format="XML", no_pretty=False, new_password="NewSecret1!",
+        )
+        mock_epp = MagicMock()
+        # EppCommunicator.login() caches the rotated password on success.
+        mock_epp._password = "NewSecret1!"
+        cli.epp = mock_epp
+
+        cli.login()
+
+        mock_epp.login.assert_called_once_with(
+            "user", "pass", new_password="NewSecret1!", extensions=[]
+        )
+        self.assertEqual(cli.password, "NewSecret1!")
+        self.assertIsNone(cli.new_password)
+
+    def test_pyepp_cli_login_without_new_password_forwards_none(self) -> None:
+        """Verify login() forwards new_password=None when no rotation is pending."""
+        cli = PyEppCli(
+            "localhost", "700", None, None, "user", "pass", [],
+            output_format="XML", no_pretty=False,
+        )
+        mock_epp = MagicMock()
+        cli.epp = mock_epp
+
+        cli.login()
+
+        mock_epp.login.assert_called_once_with(
+            "user", "pass", new_password=None, extensions=[]
+        )
+        self.assertEqual(cli.password, "pass")
+
+    def test_pyepp_cli_login_failure_preserves_credentials_and_rotation(self) -> None:
+        """Verify a failed login leaves CLI credentials and the pending rotation untouched."""
+        cli = PyEppCli(
+            "localhost", "700", None, None, "user", "pass", [],
+            output_format="XML", no_pretty=False, new_password="NewSecret1!",
+        )
+        mock_epp = MagicMock()
+        mock_epp.login.side_effect = EppCommunicatorException(
+            "Incorrect user name or password."
+        )
+        cli.epp = mock_epp
+
+        with self.assertRaises(EppCommunicatorException):
+            cli.login()
+
+        # Atomic credential transition: nothing applied CLI-side. On a definite
+        # rejection the rotation stays pending/retryable; on a lost reply the
+        # server-side state is unknown (EppCommunicator.login() warns then).
+        self.assertEqual(cli.password, "pass")
+        self.assertEqual(cli.new_password, "NewSecret1!")
+
+    def test_pyepp_cli_login_rotation_confirmation_on_stderr(self) -> None:
+        """Verify a successful <newPW> login confirms rotation on stderr without printing the password."""
+        cli = PyEppCli(
+            "localhost", "700", None, None, "user", "pass", [],
+            output_format="XML", no_pretty=False, new_password="NewSecret1!",
+        )
+        mock_epp = MagicMock()
+        # EppCommunicator.login() caches the rotated password on success.
+        mock_epp._password = "NewSecret1!"
+        cli.epp = mock_epp
+
+        with patch("click.echo") as mock_echo:
+            cli.login()
+
+        # Exactly one confirmation, routed to stderr so stdout stays parseable
+        mock_echo.assert_called_once()
+        args, kwargs = mock_echo.call_args
+        message = str(args[0]) if args else str(kwargs.get("message", ""))
+        self.assertTrue(kwargs.get("err", False))
+        self.assertIn("rotation", message.lower())
+        # Remind the user to update the stored password, and never print it
+        self.assertIn("config.ini", message)
+        self.assertNotIn("NewSecret1!", message)
+        # The password is synced CLI-side but must not leak into the message
+        self.assertEqual(cli.password, "NewSecret1!")
 
 
 class CliFormatOutputTest(unittest.TestCase):
@@ -1365,6 +1469,241 @@ class CliConfigTest(unittest.TestCase):
             mock_cli_cls.assert_called_once()
             _, kwargs = mock_cli_cls.call_args
             self.assertEqual(kwargs.get("timeout"), 18.5)
+
+    def test_cli_new_password_option_passed_to_pyepp_cli(self) -> None:
+        """Verify --new-password CLI flag is parsed and passed to PyEppCli."""
+        runner = CliRunner()
+        with patch("pyepp.cli.cli.PyEppCli") as mock_cli_cls:
+            mock_cli = MagicMock()
+            mock_cli_cls.return_value = mock_cli
+            result = runner.invoke(
+                pyepp_cli,
+                [
+                    "--server", "localhost",
+                    "--port", "700",
+                    "--user", "user",
+                    "--password", "pass",
+                    "--new-password", "NewSecret1!",
+                    "hello",
+                ],
+            )
+            self.assertEqual(result.exit_code, 0)
+            mock_cli_cls.assert_called_once()
+            _, kwargs = mock_cli_cls.call_args
+            self.assertEqual(kwargs.get("new_password"), "NewSecret1!")
+
+    def test_cli_new_password_rejects_empty_value(self) -> None:
+        """Verify --new-password rejects empty/whitespace-only values with a usage error."""
+        runner = CliRunner()
+        # An empty value typically means an unset shell variable was passed
+        # (e.g. --new-password "$UNSET_VAR"); reject it instead of silently
+        # skipping the rotation.
+        for empty_val in ("", "   "):
+            result = runner.invoke(
+                pyepp_cli,
+                [
+                    "--server", "localhost",
+                    "--port", "700",
+                    "--user", "user",
+                    "--password", "pass",
+                    "--new-password", empty_val,
+                    "hello",
+                ],
+            )
+            self.assertEqual(result.exit_code, 2)
+            self.assertIn("must not be empty", result.output)
+
+    def test_cli_new_password_warns_for_hello_command(self) -> None:
+        """Verify --new-password warns on stderr that 'hello' never authenticates."""
+        runner = CliRunner()
+        with patch("pyepp.cli.cli.PyEppCli") as mock_cli_cls:
+            mock_cli_cls.return_value = MagicMock()
+            result = runner.invoke(
+                pyepp_cli,
+                [
+                    "--server", "localhost",
+                    "--port", "700",
+                    "--user", "user",
+                    "--password", "pass",
+                    "--new-password", "NewSecret1!",
+                    "hello",
+                ],
+            )
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn("no effect", result.stderr)
+            self.assertIn("hello", result.stderr)
+
+    def test_cli_new_password_warns_for_dry_run(self) -> None:
+        """Verify --new-password warns on stderr that --dry-run never contacts the server."""
+        runner = CliRunner()
+        with patch("pyepp.cli.cli.PyEppCli") as mock_cli_cls:
+            mock_cli_cls.return_value = MagicMock()
+            result = runner.invoke(
+                pyepp_cli,
+                [
+                    "--server", "localhost",
+                    "--port", "700",
+                    "--user", "user",
+                    "--password", "pass",
+                    "--new-password", "NewSecret1!",
+                    "--dry-run",
+                    "contact", "check", "sh4495",
+                ],
+            )
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn("no effect", result.stderr)
+            self.assertIn("--dry-run", result.stderr)
+
+    def test_cli_new_password_sent_on_login_command(self) -> None:
+        """Verify --new-password really sends <newPW> in the login of a logging-in command."""
+        runner = CliRunner()
+        sent_commands: list[str] = []
+
+        def fake_connect(self):
+            self._ssl_socket = MagicMock()
+            self.greeting = b"greeting"
+
+        def fake_execute_command(self, cmd):
+            sent_commands.append(cmd)
+            # Echo the command's clTRID back so transaction validation passes
+            # (login/logout carry no clTRID; entity commands do).
+            match = re.search(r"<clTRID>([^<]+)</clTRID>", cmd)
+            trid = match.group(1) if match else ""
+            response = (
+                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">'
+                '<response><result code="1000">'
+                "<msg>Command completed successfully</msg></result>"
+                f"<trID><clTRID>{trid}</clTRID><svTRID>SV-1</svTRID></trID>"
+                "</response></epp>"
+            )
+            return response.encode("utf-8")
+
+        with patch.object(EppCommunicator, "connect", fake_connect), patch.object(
+            EppCommunicator, "_execute_command", fake_execute_command
+        ):
+            result = runner.invoke(
+                pyepp_cli,
+                [
+                    "--server", "localhost",
+                    "--port", "700",
+                    "--user", "user",
+                    "--password", "pass",
+                    "--new-password", "NewSecret1!",
+                    "contact", "check", "sh4495",
+                ],
+            )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        # The session logged in exactly once, carrying the rotated password
+        login_cmds = [c for c in sent_commands if "<login>" in c]
+        self.assertEqual(len(login_cmds), 1)
+        self.assertIn("<pw>pass</pw>", login_cmds[0])
+        self.assertIn("<newPW>NewSecret1!</newPW>", login_cmds[0])
+        # The entity command itself was sent after the successful login
+        self.assertTrue(any("<check>" in c for c in sent_commands))
+        # The new password never appears on stdout (which stays parseable)
+        # nor anywhere in the output; the confirmation goes to stderr.
+        self.assertNotIn("NewSecret1!", result.output)
+        self.assertIn("rotation", result.stderr.lower())
+        self.assertNotIn("NewSecret1!", result.stderr)
+
+    def test_cli_new_password_lost_reply_warning_on_stderr(self) -> None:
+        """Verify the lost-reply rotation warning reaches stderr at the CLI's default log level."""
+        runner = CliRunner()
+
+        def fake_connect(self):
+            self._ssl_socket = MagicMock()
+            self.greeting = b"greeting"
+
+        def fake_execute_command(self, cmd):
+            # The server accepted the rotation, but the reply never made it
+            # back (connection dropped while reading the response).
+            raise OSError("Connection reset by peer")
+
+        # Simulate the CLI's default logging configuration: root logger at
+        # ERROR with a single stderr handler (pyepp.cli.__main__ calls
+        # basicConfig at import time). The dynamic handler writes to whatever
+        # sys.stderr is active, so records emitted during the invocation are
+        # captured into result.stderr.
+        root = logging.getLogger()
+        saved_handlers = root.handlers[:]
+        saved_level = root.level
+        root.handlers = [_DynamicStderrHandler()]
+        root.setLevel(logging.ERROR)
+        try:
+            with patch.object(EppCommunicator, "connect", fake_connect), patch.object(
+                EppCommunicator, "_execute_command", fake_execute_command
+            ):
+                result = runner.invoke(
+                    pyepp_cli,
+                    [
+                        "--server", "localhost",
+                        "--port", "700",
+                        "--user", "user",
+                        "--password", "pass",
+                        "--new-password", "NewSecret1!",
+                        "contact", "check", "sh4495",
+                    ],
+                )
+        finally:
+            root.handlers = saved_handlers
+            root.setLevel(saved_level)
+
+        # The login failed (non-zero exit), yet the "rotation state unknown"
+        # warning still reached stderr at the default ERROR level.
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("may or may not have applied", result.stderr)
+        # The password itself is never printed.
+        self.assertNotIn("NewSecret1!", result.stderr)
+
+    def test_cli_new_password_no_warning_on_definite_rejection(self) -> None:
+        """Verify the 'rotation state unknown' warning is absent on a definite 2200 rejection."""
+        runner = CliRunner()
+
+        def fake_connect(self):
+            self._ssl_socket = MagicMock()
+            self.greeting = b"greeting"
+
+        def fake_execute_command(self, cmd):
+            # A parsed 2200 response is a definite rejection: the server did
+            # not apply the rotation, so the old password is still valid.
+            response = (
+                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">'
+                '<response><result code="2200">'
+                "<msg>Authentication error</msg></result>"
+                "<trID><clTRID></clTRID><svTRID>SV-1</svTRID></trID>"
+                "</response></epp>"
+            )
+            return response.encode("utf-8")
+
+        root = logging.getLogger()
+        saved_handlers = root.handlers[:]
+        saved_level = root.level
+        root.handlers = [_DynamicStderrHandler()]
+        root.setLevel(logging.ERROR)
+        try:
+            with patch.object(EppCommunicator, "connect", fake_connect), patch.object(
+                EppCommunicator, "_execute_command", fake_execute_command
+            ):
+                result = runner.invoke(
+                    pyepp_cli,
+                    [
+                        "--server", "localhost",
+                        "--port", "700",
+                        "--user", "user",
+                        "--password", "pass",
+                        "--new-password", "NewSecret1!",
+                        "contact", "check", "sh4495",
+                    ],
+                )
+        finally:
+            root.handlers = saved_handlers
+            root.setLevel(saved_level)
+
+        # The login was rejected (non-zero exit), but a definite rejection
+        # must NOT produce the "state unknown" warning.
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertNotIn("may or may not have applied", result.stderr)
 
     def test_cli_timeout_rejects_non_positive_values(self) -> None:
         """Verify --timeout flag rejects non-positive values (0 or negative) via FloatRange."""

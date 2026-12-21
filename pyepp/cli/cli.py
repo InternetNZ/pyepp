@@ -122,6 +122,7 @@ class PyEppCli:
         debug=False,
         verbose=False,
         timeout=None,
+        new_password=None,
     ):
         self.epp = EppCommunicator(
             server, port, client_cert, client_key, dry_run, timeout=timeout
@@ -129,6 +130,9 @@ class PyEppCli:
 
         self.user = user
         self.password = password
+        # Pending RFC 5730 <newPW> rotation for the next successful login;
+        # cleared once applied (see login()).
+        self.new_password = new_password
 
         self.extensions = extensions
 
@@ -155,7 +159,37 @@ class PyEppCli:
         self.epp.disconnect()
 
     def login(self):
-        self.epp.login(self.user, self.password, extensions=self.extensions)
+        self.epp.login(
+            self.user,
+            self.password,
+            new_password=self.new_password,
+            extensions=self.extensions,
+        )
+        # Password rotation (<newPW>) is one-shot: once the server accepts it the
+        # new password is the active credential. Sync the CLI-side copy and clear
+        # the pending rotation so later re-logins (persistent shell sessions,
+        # reconnect, profile re-use) authenticate with the new password instead
+        # of re-sending <newPW>. If login() raised, the CLI-side credentials are
+        # untouched, but note that a lost reply (timeout/disconnect) leaves the
+        # server-side rotation state unknown — the server may have applied
+        # <newPW> before the reply was lost, so a retry with the old password
+        # may fail (EppCommunicator.login() logs a warning in that case).
+        if self.new_password:
+            self.password = self.epp._password or self.new_password
+            self.new_password = None
+            # Confirm the rotation on stderr so stdout stays parseable, and
+            # never print the password itself. A plain 1000 reply does not
+            # prove the server applied <newPW>, so hedge the confirmation.
+            click.echo(
+                "Password rotation (<newPW>) was requested with this login and "
+                "the server accepted the login. If the server enforced <newPW>, "
+                "the new password is now active: update your stored password "
+                "(e.g. the matching profile in your config.ini) so later logins "
+                "use it. Note that some servers ignore <newPW> and still return "
+                "success, so this is only confirmed definitively at your next "
+                "login.",
+                err=True,
+            )
 
     def logout(self):
         """Cleanly log out of the EPP server, validating the result code.

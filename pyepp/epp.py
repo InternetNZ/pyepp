@@ -51,6 +51,17 @@ PASSWORD_TAG_FALLBACK_REGEX = re.compile(
 )
 PASSWORD_TAG_REGEX = PASSWORD_TAG_FALLBACK_REGEX
 
+# Dedicated child logger for the <newPW> rotation-state warning emitted by
+# login(). The CLI pins the root logger at ERROR by default (see
+# pyepp/cli/__main__.py), which would swallow a plain logging.warning() call.
+# Pinning this child logger's own level at WARNING ensures the record is
+# always created and then propagated to whatever handlers the application
+# configured (e.g. the CLI's stderr handler), without touching the global
+# (root) log level. No dedicated handler is attached and propagation stays
+# enabled, so the message is emitted exactly once regardless of -v/-d.
+rotation_logger = logging.getLogger("pyepp.rotation")
+rotation_logger.setLevel(logging.WARNING)
+
 
 def _is_sensitive_tag(name: str) -> bool:
     """
@@ -1157,7 +1168,11 @@ class EppCommunicator:
         return self._execute_command(HELLO_XML)
 
     def login(
-        self, user: str, password: str, extensions: Optional[list[str]] = None
+        self,
+        user: str,
+        password: str,
+        extensions: Optional[list[str]] = None,
+        new_password: Optional[str] = None,
     ) -> EppResultData:
         """
         Login the user to EPP server.
@@ -1165,6 +1180,15 @@ class EppCommunicator:
         :param user: username
         :param password: password
         :param extensions: A list of supported extension URIs
+        :param new_password: RFC 5730 §2.9.1.1 password rotation. When provided,
+            the server is asked to change the account password to this value as
+            part of the login (<newPW> element). On success the new password
+            becomes the cached credential for subsequent re-authentication.
+            Note: <newPW> is optional in the base schema and server support for
+            rotation is not universal. A server that does not implement it may
+            reject the command or ignore <newPW> and authenticate with the old
+            password — the protocol returns plain 1000 in both "applied" and
+            "ignored" cases, so a mismatch only surfaces on a later login (2200).
 
         :return: Result object
         :rtype: EppResultData
@@ -1182,19 +1206,50 @@ class EppCommunicator:
 
         command_template = get_compiled_template(LOGIN_XML)
         command = command_template.render(
-            user=user, password=password, extensions=active_extensions
+            user=user,
+            password=password,
+            extensions=active_extensions,
+            new_password=new_password,
         )
+
+        # Record whether the login request was actually handed to the
+        # transport: if the connection was never established, execute()
+        # raises before anything is sent, so the server definitely did not
+        # see <newPW> and the "rotation state unknown" warning does not
+        # apply (see below).
+        request_sent = bool(self.greeting)
 
         try:
             result = self.execute(command)
         except Exception:
+            # The server's verdict never arrived (timeout, connection drop,
+            # malformed reply, ...). If a password rotation (<newPW>) was
+            # requested AND the request reached the server, it may or may
+            # not have been applied server-side before the reply was lost,
+            # so the account password state is unknown: either the old or
+            # the new password may be active. Note this warning is NOT
+            # emitted on definite rejections (e.g. 2200) — a parsed error
+            # response means the server did not apply the rotation and the
+            # old password is still valid — nor when the request was never
+            # sent at all (e.g. login() called before connect()).
+            if new_password and request_sent:
+                rotation_logger.warning(
+                    "Login response was lost while a password rotation (<newPW>) "
+                    "was pending: the server may or may not have applied it. If "
+                    "the old password no longer works, authenticate with the new "
+                    "password."
+                )
             self._logged_in = False
             raise
 
         if result.code == EppResultCode.SUCCESS.value:
             self._logged_in = True
             self._user = user
-            self._password = password
+            # When the server accepts a password rotation (<newPW>), the new
+            # password is active on the server, so cache it for future
+            # re-authentication (e.g. automatic re-login on context entry);
+            # otherwise keep the supplied password.
+            self._password = new_password if new_password else password
             self._extensions = active_extensions
             logging.info(
                 "User %s logged in to %s:%s", self._user, self._server, self._port

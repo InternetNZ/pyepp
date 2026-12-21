@@ -263,7 +263,7 @@ server = epp.incomplete.net.nz
             self.assertTrue(cli_obj.no_pretty)
             new_connect.assert_called_once()
             new_login.assert_called_once_with(
-                "prod_user", "prod_secret_password", extensions=None
+                "prod_user", "prod_secret_password", new_password=None, extensions=None
             )
 
         # 2. Switch back using 'profile use ote'
@@ -280,6 +280,7 @@ server = epp.incomplete.net.nz
             ote_login.assert_called_once_with(
                 "ote_user",
                 "ote_secret_password",
+                new_password=None,
                 extensions=("urn:ietf:params:xml:ns:secDNS-1.1",),
             )
 
@@ -308,6 +309,26 @@ server = epp.incomplete.net.nz
         with patch("pyepp.epp.EppCommunicator.connect"), patch("pyepp.epp.EppCommunicator.login"):
             self.assertTrue(switch_profile(cli_obj, "prod"))
             self.assertEqual(cli_obj.epp.timeout, 25.0)
+
+    def test_switch_profile_clears_pending_new_password(self) -> None:
+        """Verify a pending --new-password rotation is dropped when switching profiles."""
+        cli_obj = self._create_mock_cli(dry_run=False)
+        cli_obj.epp._logged_in = True
+        cli_obj.epp._ssl_socket = MagicMock()
+        cli_obj.new_password = "LaunchSecret1!"
+
+        with patch("pyepp.epp.EppCommunicator.connect"), patch(
+            "pyepp.epp.EppCommunicator.login"
+        ) as new_login:
+            self.assertTrue(switch_profile(cli_obj, "prod"))
+
+        # The rotation intended for the launch account must not be applied to
+        # the new profile's credentials.
+        self.assertIsNone(cli_obj.new_password)
+        self.assertEqual(cli_obj.password, "prod_secret_password")
+        new_login.assert_called_once_with(
+            "prod_user", "prod_secret_password", new_password=None, extensions=None
+        )
 
     def test_shell_tab_autocompletion(self) -> None:
         """Verify ShellCompleter provides completions for commands, subcommands, profiles, and flags."""
@@ -1313,6 +1334,30 @@ server = epp.incomplete.net.nz
         self.assertTrue(_is_sensitive_line("contact create contact-1 securepassword12"))
         self.assertFalse(_is_sensitive_line("contact info contact-1"))
         self.assertTrue(_is_sensitive_line("pyepp domain update example.nz securepassword12"))
+
+    def test_sensitive_history_scrubbing_new_password(self) -> None:
+        """Verify --new-password lines (all flag/value forms) are scrubbed from history."""
+        # Unquoted flag with separate value (regex fast path)
+        self.assertTrue(
+            _is_sensitive_line("pyepp --new-password Secret123 domain check example.nz")
+        )
+        # --flag=value form (unquoted)
+        self.assertTrue(_is_sensitive_line("pyepp --new-password=Secret123 hello"))
+        # Quoted flag name (regex misses it; token check catches it)
+        self.assertTrue(
+            _is_sensitive_line('pyepp "--new-password" Secret123 contact info sh4495')
+        )
+        # Quoted value containing spaces
+        self.assertTrue(
+            _is_sensitive_line("pyepp --new-password 'Sec ret123!' hello")
+        )
+        # --flag=value form inside quotes
+        self.assertTrue(_is_sensitive_line("pyepp '--new-password=Secret123' hello"))
+        # Malformed/unbalanced input containing the keyword is conservatively scrubbed
+        self.assertTrue(_is_sensitive_line("pyepp --new-password 'unclosed secret"))
+        # Lines without the flag remain non-sensitive
+        self.assertFalse(_is_sensitive_line("pyepp hello"))
+        self.assertFalse(_is_sensitive_line("domain check example.nz"))
 
     def test_accidental_positional_password_not_recorded_in_history(self) -> None:
         """Verify wrong commands with accidental positional password are not saved to history."""

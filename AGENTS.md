@@ -7,7 +7,7 @@ PyEPP is a Python library and CLI tool for interacting with domain registries us
 All AI coding agents working on PyEPP must adhere to these core rules:
 - **Simplicity First:** Write the minimum code necessary to solve the problem. Avoid speculative features, premature abstractions, or over-engineering.
 - **Surgical Changes:** Modify only what is strictly required. Do not refactor unrelated code, reformat untouched files, or adjust unrelated imports.
-- **Logic Changes & Inline Comments:** Whenever modifying existing logic or introducing new logic in the codebase, clearly explain the change, the reasoning behind it, and any handled edge cases using clear comments directly in the code.
+- **Logic Changes & Inline Comments:** Add an inline comment only when the main logic of a block changes; do not comment unchanged code. Keep each comment to a single short line (briefly state what changed and why) — no multi-paragraph explanations.
 - **Verify Before Completion:** Always verify modifications using the project QA scripts (`./scripts/tests.sh`, `./scripts/linter.sh`, `./scripts/code-security-check.sh`, `./scripts/package-audit.sh`).
 
 ## Supported Specifications

@@ -214,6 +214,18 @@ def _validate_timeout(
     return value
 
 
+def _validate_new_password(
+    _ctx: click.Context, _param: click.Parameter, value: Optional[str]
+) -> Optional[str]:
+    """Validate that --new-password is not empty when provided."""
+    # An empty value almost always means an unset shell variable was passed
+    # (e.g. --new-password "$UNSET_VAR"); reject it as a usage error instead
+    # of silently sending a blank <newPW> (or skipping the rotation).
+    if value is not None and not value.strip():
+        raise click.BadParameter("must not be empty.")
+    return value
+
+
 @click.group(name="pyepp", context_settings=CONTEXT_SETTINGS)
 @click.option(
     "-p",
@@ -236,6 +248,19 @@ def _validate_timeout(
 @click.option("--port", envvar="PYEPP_PORT", required=False)
 @click.option("--user", envvar="PYEPP_USER", required=False)
 @click.option("--password", envvar="PYEPP_PASSWORD", required=False)
+@click.option(
+    "--new-password",
+    "new_password",
+    required=False,
+    callback=_validate_new_password,
+    # Deliberately CLI-only (no envvar/profile key): rotation is a one-shot
+    # action, and a stale environment value would silently attempt to rotate
+    # the password on every later invocation.
+    help=(
+        "Rotate the account login password on this session via the <newPW> "
+        "element (RFC 5730). One-shot: applied on the first successful login."
+    ),
+)
 @click.option("--client-cert", envvar="PYEPP_CLIENT_CERT", required=False)
 @click.option("--client-key", envvar="PYEPP_CLIENT_KEY", required=False)
 @click.option(
@@ -275,7 +300,7 @@ def _validate_timeout(
 )
 @click.version_option()
 @click.pass_context
-# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-branches
 def pyepp_cli(
     ctx,
     profile,
@@ -286,6 +311,7 @@ def pyepp_cli(
     client_key,
     user,
     password,
+    new_password,
     extension,
     output_format,
     no_pretty,
@@ -357,6 +383,24 @@ def pyepp_cli(
                 f"Provide via CLI flags, environment variables, or a profile in config.ini."
             )
 
+    if new_password:
+        # <newPW> rotation only takes effect through an EPP login. Warn (on
+        # stderr) when the selected command/mode never logs in, so the flag
+        # is not silently ignored: 'hello' is unauthenticated, and --dry-run
+        # never contacts the server (login_logout skips login in dry-run).
+        if ctx.invoked_subcommand == "hello":
+            click.echo(
+                "Warning: 'hello' does not authenticate, so --new-password "
+                "has no effect for this command.",
+                err=True,
+            )
+        elif dry_run:
+            click.echo(
+                "Warning: --dry-run does not contact the server, so "
+                "--new-password has no effect.",
+                err=True,
+            )
+
     ctx.obj = cli.PyEppCli(
         server,
         port,
@@ -368,6 +412,7 @@ def pyepp_cli(
         output_format,
         no_pretty,
         dry_run,
+        new_password=new_password,
         profile_name=active_profile,
         config_file=config_file,
         debug=debug,

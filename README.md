@@ -129,6 +129,10 @@ Options:
   --port TEXT
   --user TEXT
   --password TEXT
+  --new-password TEXT             Rotate the account login password on this
+                                  session via the <newPW> element (RFC 5730).
+                                  One-shot: applied on the first successful
+                                  login.
   --client-cert TEXT
   --client-key TEXT
   --timeout FLOAT                 Socket connection and transmission timeout
