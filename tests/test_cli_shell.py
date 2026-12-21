@@ -2,6 +2,7 @@
 CLI Interactive Shell unit tests.
 """
 
+import io
 import logging
 import os
 import stat
@@ -12,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import click
 from click.testing import CliRunner
 
-from pyepp import EppResultData, EppCommunicatorException
+from pyepp import EppCommunicator, EppResultData, EppCommunicatorException
 from pyepp.poll import ServiceMessageQueueData
 from pyepp.cli.__main__ import pyepp_cli, load_config
 from pyepp.cli.cli import PyEppCli
@@ -183,6 +184,69 @@ server = epp.incomplete.net.nz
             mock_logout.assert_called_once()
             mock_disconnect.assert_called()
 
+    def test_uncertain_rotation_blocks_retries_until_profile_reload(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.new_password = "NewSecret1!"
+        with patch("pyepp.epp.EppCommunicator.connect") as connect, patch(
+            "pyepp.epp.EppCommunicator._execute_command", side_effect=TimeoutError
+        ) as send:
+            cli_obj.epp = EppCommunicator("localhost", "700")
+            connect.side_effect = lambda: setattr(cli_obj.epp, "greeting", b"greeting")
+            with self.assertLogs("pyepp.rotation", level="WARNING"):
+                execute_shell_line(cli_obj, "reconnect")
+            self.assertIsNone(cli_obj.new_password)
+            self.assertEqual(cli_obj.password, "ote_secret_password")
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                execute_shell_line(cli_obj, "domain check example.nz")
+                execute_shell_line(cli_obj, "reconnect")
+                self.assertIn("use <profile>", stderr.getvalue())
+            connect.assert_called_once()
+            send.assert_called_once()
+            self.assertIn("<newPW>", send.call_args.args[0])
+            with patch("pyepp.epp.EppCommunicator.login") as login:
+                self.assertTrue(switch_profile(cli_obj, "prod"))
+                login.assert_called_once_with(
+                    "prod_user", "prod_secret_password", new_password=None, extensions=None
+                )
+
+    def test_invalid_startup_prompt_allows_reconnect(self) -> None:
+        with patch("click.prompt", side_effect=["short", "ValidPass1"]), patch(
+            "pyepp.epp.EppCommunicator.connect"
+        ) as connect, patch("pyepp.epp.EppCommunicator.login") as login, patch(
+            "builtins.input", side_effect=["reconnect", "exit"]
+        ):
+            result = self.runner.invoke(
+                pyepp_cli, ["-c", self.cfg_path, "-p", "ote", "--prompt-new-password", "shell"]
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("6 to 16 characters", result.stderr)
+        self.assertNotIn("Usage:", result.stderr)
+        connect.assert_called_once()
+        login.assert_called_once()
+        self.assertEqual(login.call_args.kwargs["new_password"], "ValidPass1")
+
+    def test_shell_cancelled_password_prompt_skips_connection(self) -> None:
+        with patch("click.prompt", side_effect=click.Abort), patch(
+            "pyepp.epp.EppCommunicator.connect"
+        ) as connect, patch("pyepp.epp.EppCommunicator.login") as login:
+            result = self.runner.invoke(
+                pyepp_cli, ["-c", self.cfg_path, "-p", "ote", "--prompt-new-password", "shell"]
+            )
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("Aborted", result.output)
+        connect.assert_not_called()
+        login.assert_not_called()
+
+    def test_switch_profile_drops_unasked_password_prompt(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.prompt_new_password = True
+        with patch("pyepp.epp.EppCommunicator.connect"), patch(
+            "pyepp.epp.EppCommunicator.login"
+        ), patch("click.prompt") as prompt:
+            self.assertTrue(switch_profile(cli_obj, "prod"))
+            prompt.assert_not_called()
+        self.assertFalse(cli_obj.prompt_new_password)
+
     def test_shell_dry_run_discards_new_password_before_live_login(self) -> None:
         """Disabling dry-run must not revive a rotation ignored at startup."""
         with patch("pyepp.epp.EppCommunicator.connect"), patch(
@@ -338,8 +402,6 @@ server = epp.incomplete.net.nz
         ) as new_login:
             self.assertTrue(switch_profile(cli_obj, "prod"))
 
-        # The rotation intended for the launch account must not be applied to
-        # the new profile's credentials.
         self.assertIsNone(cli_obj.new_password)
         self.assertEqual(cli_obj.password, "prod_secret_password")
         new_login.assert_called_once_with(
@@ -685,7 +747,7 @@ server = epp.incomplete.net.nz
             result_data={"example.nz": {"avail": True, "reason": None}},
         )
 
-        with patch("pyepp.domain.Domain.check", return_value=check_result):
+        with patch.object(cli_obj.epp, "execute", return_value=check_result):
             execute_shell_line(cli_obj, "domain check example.nz")
             cli_obj.epp.connect.assert_called_once()
             cli_obj.epp.login.assert_called_once()
@@ -860,6 +922,28 @@ server = epp.incomplete.net.nz
         execute_shell_line(cli_obj, "set dry-run off")
         self.assertFalse(cli_obj.dry_run)
         self.assertFalse(cli_obj.epp.is_logged_in)
+
+    def test_dry_run_raw_login_does_not_change_live_credentials(self) -> None:
+        cli_obj = self._create_mock_cli(dry_run=True)
+        cli_obj.execute(
+            "<epp><command><login><clID>other</clID><pw>oldpass1</pw>"
+            "<newPW>NeverSent1</newPW></login></command></epp>"
+        )
+        execute_shell_line(cli_obj, "set dry-run off")
+        cli_obj.epp.login.assert_called_once_with(
+            "ote_user", "ote_secret_password", new_password=None, extensions=cli_obj.extensions
+        )
+
+    def test_reconnect_reports_prompt_errors(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.prompt_new_password = True
+        for error, message in ((click.Abort(), "Aborted!"), (click.UsageError("Invalid"), "Invalid")):
+            with self.subTest(error=error), patch("click.prompt", side_effect=error), patch(
+                "sys.stderr", new_callable=io.StringIO
+            ) as stderr:
+                self.assertTrue(execute_shell_line(cli_obj, "reconnect"))
+                self.assertIn(message, stderr.getvalue())
+        cli_obj.epp.connect.assert_not_called()
 
     def test_execute_syncs_cli_credentials_after_raw_login_xml(self) -> None:
         """Verify PyEppCli.execute syncs user/password/extensions when raw login XML succeeds."""

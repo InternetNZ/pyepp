@@ -116,6 +116,9 @@ renew_domain = epp.domain.renew(domain_name='example-1.nz', expiry_date=date(202
 
 PyEPP also has a command line interface that allows the user to interact with the registry system.
 
+To rotate a configured account password, run `pyepp -p ote --prompt-new-password shell`.
+Enter the new password twice at the hidden prompts to keep it out of shell history and process listings.
+
 ```text
 Usage: pyepp [OPTIONS] COMMAND [ARGS]...
 
@@ -133,6 +136,7 @@ Options:
                                   session via the <newPW> element (RFC 5730).
                                   One-shot: applied on the first successful
                                   login.
+  --prompt-new-password           Read and confirm the new password privately.
   --client-cert TEXT
   --client-key TEXT
   --timeout FLOAT                 Socket connection and transmission timeout

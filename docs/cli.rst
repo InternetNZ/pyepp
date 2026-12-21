@@ -8,6 +8,29 @@ with the main library.
 
     sh> pip install pyepp
 
+Rotating a password
+-------------------
+
+Use a profile with the current credentials for a registry that supports password
+rotation. The CLI validates the command, then asks you to enter the new password
+twice without echoing it before connecting to the registry. Use 6 to 16 characters
+with no leading, trailing or repeated spaces, tabs or line breaks.
+
+.. code-block:: console
+
+    $ pyepp -p ote --prompt-new-password shell
+
+The CLI requests the change on login. Update the stored profile password after
+rotation. Passing a value directly with ``--new-password`` can expose it in
+shell history and process listings. The two options are mutually exclusive.
+
+If the login reply is lost, the shell stops automatic login attempts to avoid
+locking the account. Verify the active password with the registry, update the
+profile, then run ``use ote`` to reload it or restart with verified credentials.
+
+If the new password fails validation at shell startup, run ``reconnect`` to
+try again. Ctrl+C at the startup prompt cancels the invocation.
+
 How to get help
 ---------------
 To see the help page:
@@ -31,6 +54,7 @@ To see the help page:
                                       session via the <newPW> element (RFC
                                       5730). One-shot: applied on the first
                                       successful login.
+      --prompt-new-password           Read and confirm the new password privately.
       --client-cert TEXT
       --client-key TEXT
       --extension TEXT                The extension to be loaded for the EPP

@@ -53,8 +53,7 @@ UNSET_KEYS = ("debug", "dry-run", "pretty")
 _ANSI_ESCAPE_RE = re.compile(r"(\x1b\[[0-9;]*m)")
 # Regex matching ASCII/C1 control characters to prevent terminal escape injection (CWE-150).
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-# Regex matching sensitive CLI flags (--password, --pass prefix, --new-password,
-# --show-secrets) to scrub from history.
+# Scrub sensitive flags even when shell tokenization fails.
 _SENSITIVE_LINE_RE = re.compile(
     r"(?:^|\s)(?:--pass(?:word)?|--new-password|--show-secrets)(?:\s|=|$)",
     re.IGNORECASE,
@@ -204,6 +203,11 @@ def _connect_and_login(cli_obj) -> bool:
                 cli_obj.disconnect()
             except Exception as disc_exc:  # pylint: disable=broad-exception-caught
                 logging.debug("Disconnect failed after login error: %s", disc_exc)
+        if isinstance(exc, click.Abort):
+            raise
+        if isinstance(exc, click.ClickException):
+            exc.show()
+            return False
         if isinstance(exc, Exception):
             utils.echo(click.style(f"Error connecting to EPP server: {exc}", fg="red"), err=True)
             return False
@@ -249,10 +253,9 @@ def switch_profile(cli_obj, profile_name: str) -> bool:
     )
     cli_obj.user = prof.user
     cli_obj.password = prof.password
-    # Drop any pending --new-password rotation supplied at shell launch: it was
-    # intended for the account the shell started with and must never be applied
-    # to a different account's credentials after switching profiles.
+    # Rotation requests belong only to the account selected at launch.
     cli_obj.new_password = None
+    cli_obj.prompt_new_password = False
     cli_obj.extensions = tuple(prof.extensions) if prof.extensions else None
     cli_obj.output_format = fmt
     cli_obj.no_pretty = bool(prof.no_pretty)
@@ -1078,8 +1081,7 @@ def _is_sensitive_line(line: str) -> bool:
         lower = line.lower()
         return any(kw in lower for kw in ("pass", "secret", "auth", "transfer"))
 
-    # Check for sensitive flags in parsed tokens (handles quotes like "--password",
-    # "--new-password" or '--show-secrets', including the --flag=value form)
+    # Check parsed tokens for quoted flags and inline values.
     if any(
         tok.lower().startswith(("--pass", "--new-password", "--show-secrets"))
         for tok in tokens
@@ -1168,6 +1170,8 @@ def execute_shell_line(cli_obj, line: str) -> bool:
     if cmd in SHELL_BUILTIN_COMMANDS:
         try:
             _handle_builtin_command(cli_obj, cmd, tokens[1:])
+        except click.Abort:
+            utils.echo(click.style("Aborted!", fg="yellow"), err=True)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             utils.echo(click.style(f"Error: {exc}", fg="red"), err=True)
     else:

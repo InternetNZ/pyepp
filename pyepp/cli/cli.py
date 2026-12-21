@@ -6,9 +6,11 @@ PyEpp command line interface module.
 import functools
 import logging
 import pprint
+from types import SimpleNamespace
 
 import click
 
+from pyepp.epp import validate_new_password
 from pyepp.helper import xml_pretty
 from pyepp import (
     EppCommunicator,
@@ -123,6 +125,7 @@ class PyEppCli:
         verbose=False,
         timeout=None,
         new_password=None,
+        prompt_new_password=False,
     ):
         self.epp = EppCommunicator(
             server, port, client_cert, client_key, dry_run, timeout=timeout
@@ -130,9 +133,8 @@ class PyEppCli:
 
         self.user = user
         self.password = password
-        # Pending RFC 5730 <newPW> rotation for the next successful login;
-        # cleared once applied (see login()).
         self.new_password = new_password
+        self.prompt_new_password = prompt_new_password
 
         self.extensions = extensions
 
@@ -153,33 +155,44 @@ class PyEppCli:
         self.session_history = []
 
     def connect(self):
+        if self.epp.rotation_uncertain:
+            raise EppCommunicatorException(
+                "Password rotation outcome unknown. Verify the active password, then "
+                "reload the updated profile with 'use <profile>' or restart the shell."
+            )
+        # Collect the secret before starting the registry's login timeout.
+        if self.prompt_new_password and not self.dry_run:
+            password = click.prompt(
+                "New password", hide_input=True, confirmation_prompt=True, err=True
+            )
+            try:
+                validate_new_password(password)
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
+            self.new_password = password
+            self.prompt_new_password = False
         self.epp.connect()
 
     def disconnect(self):
         self.epp.disconnect()
 
     def login(self):
-        self.epp.login(
-            self.user,
-            self.password,
-            new_password=self.new_password,
-            extensions=self.extensions,
-        )
-        # Password rotation (<newPW>) is one-shot: once the server accepts it the
-        # new password is the active credential. Sync the CLI-side copy and clear
-        # the pending rotation so later re-logins (persistent shell sessions,
-        # reconnect, profile re-use) authenticate with the new password instead
-        # of re-sending <newPW>. If login() raised, the CLI-side credentials are
-        # untouched, but note that a lost reply (timeout/disconnect) leaves the
-        # server-side rotation state unknown — the server may have applied
-        # <newPW> before the reply was lost, so a retry with the old password
-        # may fail (EppCommunicator.login() logs a warning in that case).
+        try:
+            self.epp.login(
+                self.user,
+                self.password,
+                new_password=self.new_password,
+                extensions=self.extensions,
+            )
+        except BaseException:
+            # Never replay a rotation that may have already taken effect.
+            if self.epp.rotation_uncertain is True:
+                self.new_password = None
+            raise
+        # Consume the rotation once so reconnects use only the updated password.
         if self.new_password:
             self.password = self.epp._password or self.new_password
             self.new_password = None
-            # Confirm the rotation on stderr so stdout stays parseable, and
-            # never print the password itself. A plain 1000 reply does not
-            # prove the server applied <newPW>, so hedge the confirmation.
             click.echo(
                 "Password rotation (<newPW>) was requested with this login and "
                 "the server accepted the login. If the server enforced <newPW>, "
@@ -230,7 +243,7 @@ class PyEppCli:
 
         connected = False
         try:
-            self.connect()
+            self.epp.connect()
             connected = True
             return self.epp.hello()
         finally:
@@ -289,10 +302,8 @@ class PyEppCli:
     @login_logout
     def execute(self, *args, **kwargs):
         result = self.epp.execute(*args, **kwargs)
-        # If a raw <login> command was executed via 'run', synchronize PyEppCli
-        # credentials with the updated EppCommunicator session state so prompt,
-        # status, and subsequent auto-reconnects reflect the authenticated user.
-        if getattr(self.epp, "is_logged_in", False):
+        # Never carry simulated raw login credentials into a live shell session.
+        if not result.dry_run and getattr(self.epp, "is_logged_in", False):
             if getattr(self.epp, "_user", None) is not None:
                 self.user = self.epp._user
             if getattr(self.epp, "_password", None) is not None:
@@ -303,37 +314,39 @@ class PyEppCli:
                 )
         return self.format_output(result)
 
+    @property
+    def command_transport(self):
+        """Authenticate only after the registry command has validated and rendered its XML."""
+        return SimpleNamespace(execute=self._execute_xml)
+
     @login_logout
+    def _execute_xml(self, command):
+        return self.epp.execute(command)
+
     def check(self, *args, **kwargs):
         result = self.registry_object.check(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def info(self, *args, **kwargs):
         result = self.registry_object.info(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def delete(self, *args, **kwargs):
         result = self.registry_object.delete(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def update(self, *args, **kwargs):
         result = self.registry_object.update(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def create(self, *args, **kwargs):
         result = self.registry_object.create(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def renew(self, *args, **kwargs):
         result = self.registry_object.renew(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def transfer(self, *args, **kwargs):
         result = self.registry_object.transfer(*args, **kwargs)
         return self.format_output(result)
@@ -352,24 +365,20 @@ class PyEppCli:
             # RFC 5730 code 1300: Command completed successfully; no messages
             self.poll_queue_count = 0
 
-    @login_logout
     def request(self, *args, **kwargs):
         result = self.registry_object.request(*args, **kwargs)
         self._update_poll_queue_count(result)
         return self.format_output(result)
 
-    @login_logout
     def acknowledge(self, *args, **kwargs):
         result = self.registry_object.acknowledge(*args, **kwargs)
         self._update_poll_queue_count(result)
         return self.format_output(result)
 
-    @login_logout
     def restore(self, *args, **kwargs):
         result = self.registry_object.restore(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def restore_report(self, *args, **kwargs):
         result = self.registry_object.restore_report(*args, **kwargs)
         return self.format_output(result)

@@ -16,9 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The global CLI flag `--new-password` requests rotation on the first login
   only. After success, the CLI reminds you to update your stored password
   and uses the new password for shell reconnects.
+- `--prompt-new-password` prompts after validation and before connecting.
+
+### Security
+
+- Dry-run login results mask both passwords. `login()` validates new
+  passwords against RFC 5730. If a rotation reply is lost, the shell warns
+  and stops automatic login attempts until credentials are reloaded.
 
 ### Fixed
 
+- Simulated raw logins preserve shell credentials for later live connections.
 - Starting the shell with `--dry-run` now discards `--new-password` so
   `set dry-run off` cannot trigger an unintended password change.
 - Removed the unrecognized `suggestion-mode` option from `pylintrc`, which

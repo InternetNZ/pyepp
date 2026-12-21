@@ -411,9 +411,6 @@ class PyEppCliSessionTest(unittest.TestCase):
         with self.assertRaises(EppCommunicatorException):
             cli.login()
 
-        # Atomic credential transition: nothing applied CLI-side. On a definite
-        # rejection the rotation stays pending/retryable; on a lost reply the
-        # server-side state is unknown (EppCommunicator.login() warns then).
         self.assertEqual(cli.password, "pass")
         self.assertEqual(cli.new_password, "NewSecret1!")
 
@@ -1492,12 +1489,96 @@ class CliConfigTest(unittest.TestCase):
             _, kwargs = mock_cli_cls.call_args
             self.assertEqual(kwargs.get("new_password"), "NewSecret1!")
 
+    def test_new_password_prompt_waits_for_subcommand_validation(self) -> None:
+        args = [
+            "--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+            "--prompt-new-password",
+        ]
+        for command, code, message in (
+            (["shell", "--help"], 0, "Usage:"),
+            (["contact", "check", "--help"], 0, "Usage:"),
+            (["contact", "check"], 2, "Missing argument"),
+            (["shell", "--invalid"], 2, "No such option"),
+        ):
+            with self.subTest(command=command), patch.object(EppCommunicator, "connect") as connect:
+                result = CliRunner().invoke(pyepp_cli, args + command, input="")
+                self.assertEqual(result.exit_code, code, result.output)
+                self.assertIn(message, result.output)
+                self.assertNotIn("New password", result.output)
+                connect.assert_not_called()
+
+    def test_new_password_prompt_hides_and_confirms_input(self) -> None:
+        args = [
+            "--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+            "--prompt-new-password", "contact", "check", "sh4495",
+        ]
+        with patch.object(EppCommunicator, "connect") as connect, patch.object(
+            EppCommunicator, "login"
+        ) as login, patch.object(PyEppCli, "logout"), patch.object(
+            EppCommunicator, "execute",
+            return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
+        ):
+            with patch("click.prompt", wraps=click.prompt) as prompt:
+                connect.side_effect = lambda: prompt.assert_called_once()
+                result = CliRunner().invoke(pyepp_cli, args, input="firstTry\nwrong\nsecret123\nsecret123\n")
+        self.assertEqual(result.exit_code, 0, result.output)
+        login.assert_called_once()
+        self.assertEqual(login.call_args.kwargs["new_password"], "secret123")
+        self.assertNotIn("secret123", result.output)
+        self.assertNotIn("firstTry", result.output)
+
+    def test_invalid_contact_cannot_trigger_password_rotation(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        command = [
+            "contact", "create", "c1", "--email", " ", "--name", "N", "--city", "C",
+            "--country-code", "NZ",
+        ]
+        for option in (["--prompt-new-password"], ["--new-password", "NewSecret1!"]):
+            with self.subTest(option=option), patch("click.prompt") as prompt, patch.object(
+                EppCommunicator, "connect"
+            ) as connect, patch.object(EppCommunicator, "login") as login:
+                result = CliRunner().invoke(pyepp_cli, args + option + command)
+                self.assertIn("requires 'email'", str(result.exception))
+                prompt.assert_not_called()
+                connect.assert_not_called()
+                login.assert_not_called()
+
+    def test_invalid_rotation_token_rejected_before_connect(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        for option in (["--prompt-new-password"], ["--new-password", " NewPass1 "]):
+            with self.subTest(option=option), patch.object(EppCommunicator, "connect") as connect:
+                result = CliRunner().invoke(
+                    pyepp_cli, args + option + ["contact", "check", "c1"],
+                    input=" NewPass1 \n NewPass1 \n",
+                )
+                if "--prompt-new-password" in option:
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertNotIn("Usage:", result.output)
+                else:
+                    self.assertEqual(result.exit_code, 2, result.output)
+                self.assertNotIn("NewPass1", result.output)
+                connect.assert_not_called()
+
+    def test_new_password_prompt_rejects_conflicting_options(self) -> None:
+        result = CliRunner().invoke(
+            pyepp_cli, ["--prompt-new-password", "--new-password", "secret123", "shell"]
+        )
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("Use only one of --new-password and --prompt-new-password", result.stderr)
+        self.assertNotIn("secret123", result.output)
+
+    def test_new_password_prompt_skipped_in_dry_run(self) -> None:
+        with patch("click.prompt") as prompt, patch("pyepp.cli.shell.shell_command.callback"):
+            result = CliRunner().invoke(
+                pyepp_cli, ["--prompt-new-password", "--dry-run", "shell"]
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("--prompt-new-password has no effect", result.stderr)
+        prompt.assert_not_called()
+
     def test_cli_new_password_rejects_empty_value(self) -> None:
         """Verify --new-password rejects empty/whitespace-only values with a usage error."""
         runner = CliRunner()
-        # An empty value typically means an unset shell variable was passed
-        # (e.g. --new-password "$UNSET_VAR"); reject it instead of silently
-        # skipping the rotation.
         for empty_val in ("", "   "):
             result = runner.invoke(
                 pyepp_cli,
@@ -1568,8 +1649,6 @@ class CliConfigTest(unittest.TestCase):
 
         def fake_execute_command(self, cmd):
             sent_commands.append(cmd)
-            # Echo the command's clTRID back so transaction validation passes
-            # (login/logout carry no clTRID; entity commands do).
             match = re.search(r"<clTRID>([^<]+)</clTRID>", cmd)
             trid = match.group(1) if match else ""
             response = (
@@ -1604,8 +1683,6 @@ class CliConfigTest(unittest.TestCase):
         self.assertIn("<newPW>NewSecret1!</newPW>", login_cmds[0])
         # The entity command itself was sent after the successful login
         self.assertTrue(any("<check>" in c for c in sent_commands))
-        # The new password never appears on stdout (which stays parseable)
-        # nor anywhere in the output; the confirmation goes to stderr.
         self.assertNotIn("NewSecret1!", result.output)
         self.assertIn("rotation", result.stderr.lower())
         self.assertNotIn("NewSecret1!", result.stderr)
@@ -1619,15 +1696,10 @@ class CliConfigTest(unittest.TestCase):
             self.greeting = b"greeting"
 
         def fake_execute_command(self, cmd):
-            # The server accepted the rotation, but the reply never made it
-            # back (connection dropped while reading the response).
             raise OSError("Connection reset by peer")
 
-        # Simulate the CLI's default logging configuration: root logger at
-        # ERROR with a single stderr handler (pyepp.cli.__main__ calls
-        # basicConfig at import time). The dynamic handler writes to whatever
-        # sys.stderr is active, so records emitted during the invocation are
-        # captured into result.stderr.
+        rotation_logger = logging.getLogger("pyepp.rotation")
+        self.assertEqual(rotation_logger.level, logging.NOTSET)
         root = logging.getLogger()
         saved_handlers = root.handlers[:]
         saved_level = root.level
@@ -1652,9 +1724,8 @@ class CliConfigTest(unittest.TestCase):
             root.handlers = saved_handlers
             root.setLevel(saved_level)
 
-        # The login failed (non-zero exit), yet the "rotation state unknown"
-        # warning still reached stderr at the default ERROR level.
         self.assertNotEqual(result.exit_code, 0)
+        self.assertEqual(rotation_logger.level, logging.NOTSET)
         self.assertIn("may or may not have applied", result.stderr)
         # The password itself is never printed.
         self.assertNotIn("NewSecret1!", result.stderr)
@@ -1668,8 +1739,6 @@ class CliConfigTest(unittest.TestCase):
             self.greeting = b"greeting"
 
         def fake_execute_command(self, cmd):
-            # A parsed 2200 response is a definite rejection: the server did
-            # not apply the rotation, so the old password is still valid.
             response = (
                 '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">'
                 '<response><result code="2200">'
@@ -1703,8 +1772,6 @@ class CliConfigTest(unittest.TestCase):
             root.handlers = saved_handlers
             root.setLevel(saved_level)
 
-        # The login was rejected (non-zero exit), but a definite rejection
-        # must NOT produce the "state unknown" warning.
         self.assertNotEqual(result.exit_code, 0)
         self.assertNotIn("may or may not have applied", result.stderr)
 

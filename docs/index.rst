@@ -188,6 +188,7 @@ PyEPP also has a command line interface that allows the user to interact with th
                                       session via the <newPW> element (RFC
                                       5730). One-shot: applied on the first
                                       successful login.
+      --prompt-new-password           Read and confirm the new password privately.
       --client-cert TEXT
       --client-key TEXT
       --extension TEXT                The extension to be loaded for the EPP

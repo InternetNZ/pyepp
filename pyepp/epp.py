@@ -51,16 +51,18 @@ PASSWORD_TAG_FALLBACK_REGEX = re.compile(
 )
 PASSWORD_TAG_REGEX = PASSWORD_TAG_FALLBACK_REGEX
 
-# Dedicated child logger for the <newPW> rotation-state warning emitted by
-# login(). The CLI pins the root logger at ERROR by default (see
-# pyepp/cli/__main__.py), which would swallow a plain logging.warning() call.
-# Pinning this child logger's own level at WARNING ensures the record is
-# always created and then propagated to whatever handlers the application
-# configured (e.g. the CLI's stderr handler), without touching the global
-# (root) log level. No dedicated handler is attached and propagation stays
-# enabled, so the message is emitted exactly once regardless of -v/-d.
 rotation_logger = logging.getLogger("pyepp.rotation")
-rotation_logger.setLevel(logging.WARNING)
+
+
+def validate_new_password(value: str) -> None:
+    """Reject passwords that would change under RFC 5730 pwType normalization."""
+    if not value.strip():
+        raise ValueError("new_password must not be empty.")
+    if value != XML_WHITESPACE_REGEX.sub(" ", value).strip(" "):
+        raise ValueError("new_password must not contain leading, trailing or repeated "
+                         "spaces, tabs or line breaks.")
+    if not 6 <= len(value) <= 16:
+        raise ValueError("new_password must be 6 to 16 characters long.")
 
 
 def _is_sensitive_tag(name: str) -> bool:
@@ -501,6 +503,7 @@ class EppCommunicator:
         self.greeting = None
         self._logged_in = False
         self._last_logout_error: Optional[Exception] = None
+        self.rotation_uncertain = False
 
     @classmethod
     def from_profile(
@@ -862,9 +865,11 @@ class EppCommunicator:
 
         # In dry-run mode, return the command bytes without transmitting over the network
         if self._dry_run:
-            logging.debug(
-                "Dry run - command not sent to server:\n%s", mask_sensitive_xml(cmd)
-            )
+            masked = mask_sensitive_xml(cmd)
+            logging.debug("Dry run - command not sent to server:\n%s", masked)
+            # Keep credentials out of both the raw and parsed login preview.
+            if self._extract_login_info(cmd) is not None:
+                return masked.encode("utf-8")
             return cmd.encode("utf-8")
 
         logging.debug("Sending xml to server :\n%s", mask_sensitive_xml(cmd))
@@ -1193,12 +1198,16 @@ class EppCommunicator:
         :return: Result object
         :rtype: EppResultData
 
+        :raises ValueError: If new_password violates the RFC 5730 pwType constraints.
         :raises EppCommunicatorException: When there are any errors.
         """
         if self._logged_in:
             raise EppCommunicatorException(
                 "Already logged in to EPP server. Please logout before logging in again."
             )
+
+        if new_password is not None:
+            validate_new_password(new_password)
 
         active_extensions = (
             getattr(self, "_extensions", []) if extensions is None else extensions
@@ -1212,27 +1221,15 @@ class EppCommunicator:
             new_password=new_password,
         )
 
-        # Record whether the login request was actually handed to the
-        # transport: if the connection was never established, execute()
-        # raises before anything is sent, so the server definitely did not
-        # see <newPW> and the "rotation state unknown" warning does not
-        # apply (see below).
-        request_sent = bool(self.greeting)
-
+        live_login = bool(self.greeting) and not self._dry_run
         try:
             result = self.execute(command)
-        except Exception:
-            # The server's verdict never arrived (timeout, connection drop,
-            # malformed reply, ...). If a password rotation (<newPW>) was
-            # requested AND the request reached the server, it may or may
-            # not have been applied server-side before the reply was lost,
-            # so the account password state is unknown: either the old or
-            # the new password may be active. Note this warning is NOT
-            # emitted on definite rejections (e.g. 2200) — a parsed error
-            # response means the server did not apply the rotation and the
-            # old password is still valid — nor when the request was never
-            # sent at all (e.g. login() called before connect()).
-            if new_password and request_sent:
+        except BaseException as exc:
+            # An interrupted read can leave an unread reply on the stream.
+            if not isinstance(exc, Exception):
+                self.disconnect()
+            if new_password and live_login:
+                self.rotation_uncertain = True
                 rotation_logger.warning(
                     "Login response was lost while a password rotation (<newPW>) "
                     "was pending: the server may or may not have applied it. If "
@@ -1245,10 +1242,8 @@ class EppCommunicator:
         if result.code == EppResultCode.SUCCESS.value:
             self._logged_in = True
             self._user = user
-            # When the server accepts a password rotation (<newPW>), the new
-            # password is active on the server, so cache it for future
-            # re-authentication (e.g. automatic re-login on context entry);
-            # otherwise keep the supplied password.
+            self.rotation_uncertain = False
+            # Use the accepted rotation on subsequent logins.
             self._password = new_password if new_password else password
             self._extensions = active_extensions
             logging.info(

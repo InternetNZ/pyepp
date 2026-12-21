@@ -17,7 +17,7 @@ def contact_group(ctx):
     :param ctx:
     :return:
     """
-    ctx.obj.registry_object = Contact(ctx.obj.epp)
+    ctx.obj.registry_object = Contact(ctx.obj.command_transport)
 
 
 @click.command(name="info")

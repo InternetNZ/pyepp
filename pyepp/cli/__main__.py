@@ -9,6 +9,7 @@ from typing import Optional
 
 import click
 
+from pyepp.epp import validate_new_password
 from pyepp.cli.host import host_group
 from pyepp.cli import cli
 from pyepp.cli.contact import contact_group
@@ -217,13 +218,38 @@ def _validate_timeout(
 def _validate_new_password(
     _ctx: click.Context, _param: click.Parameter, value: Optional[str]
 ) -> Optional[str]:
-    """Validate that --new-password is not empty when provided."""
-    # An empty value almost always means an unset shell variable was passed
-    # (e.g. --new-password "$UNSET_VAR"); reject it as a usage error instead
-    # of silently sending a blank <newPW> (or skipping the rotation).
-    if value is not None and not value.strip():
-        raise click.BadParameter("must not be empty.")
+    """Validate a supplied rotation before opening a connection."""
+    if value is not None:
+        try:
+            validate_new_password(value)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc)) from exc
     return value
+
+
+def _resolve_new_password(
+    command: Optional[str], dry_run: bool, new_password: Optional[str], prompt: bool
+) -> tuple[Optional[str], bool]:
+    """Discard rotation options for commands that cannot authenticate."""
+    if not new_password and not prompt:
+        return None, False
+    if new_password and prompt:
+        raise click.UsageError("Use only one of --new-password and --prompt-new-password.")
+
+    option = "--prompt-new-password" if prompt else "--new-password"
+    if command in ("hello", "profile"):
+        click.echo(
+            f"Warning: '{command}' does not authenticate, so {option} has no effect for this command.",
+            err=True,
+        )
+        return None, False
+    if dry_run:
+        click.echo(
+            f"Warning: --dry-run does not contact the server, so {option} has no effect.",
+            err=True,
+        )
+        return None, False
+    return new_password, prompt
 
 
 @click.group(name="pyepp", context_settings=CONTEXT_SETTINGS)
@@ -253,13 +279,16 @@ def _validate_new_password(
     "new_password",
     required=False,
     callback=_validate_new_password,
-    # Deliberately CLI-only (no envvar/profile key): rotation is a one-shot
-    # action, and a stale environment value would silently attempt to rotate
-    # the password on every later invocation.
+    # A stored option could repeat rotation on subsequent invocations.
     help=(
         "Rotate the account login password on this session via the <newPW> "
         "element (RFC 5730). One-shot: applied on the first successful login."
     ),
+)
+@click.option(
+    "--prompt-new-password",
+    is_flag=True,
+    help="Read and confirm the new password privately.",
 )
 @click.option("--client-cert", envvar="PYEPP_CLIENT_CERT", required=False)
 @click.option("--client-key", envvar="PYEPP_CLIENT_KEY", required=False)
@@ -312,6 +341,7 @@ def pyepp_cli(
     user,
     password,
     new_password,
+    prompt_new_password,
     extension,
     output_format,
     no_pretty,
@@ -383,22 +413,16 @@ def pyepp_cli(
                 f"Provide via CLI flags, environment variables, or a profile in config.ini."
             )
 
-    if new_password:
-        # Discard ignored rotations before a shell can switch to live mode.
-        if ctx.invoked_subcommand in ("hello", "profile"):
-            click.echo(
-                f"Warning: '{ctx.invoked_subcommand}' does not authenticate, so "
-                "--new-password has no effect for this command.",
-                err=True,
-            )
-            new_password = None
-        elif dry_run:
-            click.echo(
-                "Warning: --dry-run does not contact the server, so "
-                "--new-password has no effect.",
-                err=True,
-            )
-            new_password = None
+    new_password, prompt_new_password = _resolve_new_password(
+        ctx.invoked_subcommand, dry_run, new_password, prompt_new_password
+    )
+
+    if new_password or prompt_new_password:
+        # Make warnings visible only for the lifetime of this CLI invocation.
+        logger = logging.getLogger("pyepp.rotation")
+        previous_level = logger.level
+        ctx.call_on_close(lambda: logger.setLevel(previous_level))
+        logger.setLevel(logging.WARNING)
 
     ctx.obj = cli.PyEppCli(
         server,
@@ -412,6 +436,7 @@ def pyepp_cli(
         no_pretty,
         dry_run,
         new_password=new_password,
+        prompt_new_password=prompt_new_password,
         profile_name=active_profile,
         config_file=config_file,
         debug=debug,
