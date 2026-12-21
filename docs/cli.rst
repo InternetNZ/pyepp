@@ -487,6 +487,7 @@ Built-in Shell Features & Commands
   - ``set output-format <XML|OBJECT|MIN|TABLE>``: Change response format for subsequent commands.
   - ``set pretty <on|off>``: Toggle XML pretty-printing.
   - ``set dry-run <on|off>``: Dynamically toggle dry-run mode (switches between simulated execution and a live authenticated connection).
+    Starting the shell in dry-run mode discards ``--new-password``, even if you later enable a live connection.
   - ``set debug <on|off>``: Toggle debug logging and raw XML payload diagnostics on the fly.
   - ``unset <debug|dry-run|pretty>``: Convenience command to disable boolean session settings.
 

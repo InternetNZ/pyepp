@@ -1484,7 +1484,7 @@ class CliConfigTest(unittest.TestCase):
                     "--user", "user",
                     "--password", "pass",
                     "--new-password", "NewSecret1!",
-                    "hello",
+                    "contact", "check", "sh4495",
                 ],
             )
             self.assertEqual(result.exit_code, 0)
@@ -1513,25 +1513,28 @@ class CliConfigTest(unittest.TestCase):
             self.assertEqual(result.exit_code, 2)
             self.assertIn("must not be empty", result.output)
 
-    def test_cli_new_password_warns_for_hello_command(self) -> None:
-        """Verify --new-password warns on stderr that 'hello' never authenticates."""
+    def test_cli_new_password_ignored_without_authentication(self) -> None:
+        """Commands without a login warn and discard the proposed password."""
         runner = CliRunner()
-        with patch("pyepp.cli.cli.PyEppCli") as mock_cli_cls:
-            mock_cli_cls.return_value = MagicMock()
-            result = runner.invoke(
-                pyepp_cli,
-                [
-                    "--server", "localhost",
-                    "--port", "700",
-                    "--user", "user",
-                    "--password", "pass",
-                    "--new-password", "NewSecret1!",
-                    "hello",
-                ],
-            )
-            self.assertEqual(result.exit_code, 0)
-            self.assertIn("no effect", result.stderr)
-            self.assertIn("hello", result.stderr)
+        for command in (["hello"], ["profile", "list"]):
+            with self.subTest(command=command), patch(
+                "pyepp.cli.cli.PyEppCli"
+            ) as mock_cli_cls, patch("pyepp.cli.profile.load_all_profiles", return_value={}):
+                result = runner.invoke(
+                    pyepp_cli,
+                    [
+                        "--server", "localhost",
+                        "--port", "700",
+                        "--user", "user",
+                        "--password", "pass",
+                        "--new-password", "NewSecret1!",
+                        *command,
+                    ],
+                )
+                self.assertEqual(result.exit_code, 0)
+                self.assertIn("no effect", result.stderr)
+                self.assertIn(command[0], result.stderr)
+                self.assertIsNone(mock_cli_cls.call_args.kwargs["new_password"])
 
     def test_cli_new_password_warns_for_dry_run(self) -> None:
         """Verify --new-password warns on stderr that --dry-run never contacts the server."""

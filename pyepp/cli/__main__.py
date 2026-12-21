@@ -384,22 +384,21 @@ def pyepp_cli(
             )
 
     if new_password:
-        # <newPW> rotation only takes effect through an EPP login. Warn (on
-        # stderr) when the selected command/mode never logs in, so the flag
-        # is not silently ignored: 'hello' is unauthenticated, and --dry-run
-        # never contacts the server (login_logout skips login in dry-run).
-        if ctx.invoked_subcommand == "hello":
+        # Discard ignored rotations before a shell can switch to live mode.
+        if ctx.invoked_subcommand in ("hello", "profile"):
             click.echo(
-                "Warning: 'hello' does not authenticate, so --new-password "
-                "has no effect for this command.",
+                f"Warning: '{ctx.invoked_subcommand}' does not authenticate, so "
+                "--new-password has no effect for this command.",
                 err=True,
             )
+            new_password = None
         elif dry_run:
             click.echo(
                 "Warning: --dry-run does not contact the server, so "
                 "--new-password has no effect.",
                 err=True,
             )
+            new_password = None
 
     ctx.obj = cli.PyEppCli(
         server,

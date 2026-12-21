@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Starting the shell with `--dry-run` now discards `--new-password` so
+  `set dry-run off` cannot trigger an unintended password change.
 - Removed the unrecognized `suggestion-mode` option from `pylintrc`, which
   made pylint emit an `E0015: Unrecognized option found` message on every
   run (the option was removed from pylint upstream).

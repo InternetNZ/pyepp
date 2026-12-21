@@ -183,6 +183,22 @@ server = epp.incomplete.net.nz
             mock_logout.assert_called_once()
             mock_disconnect.assert_called()
 
+    def test_shell_dry_run_discards_new_password_before_live_login(self) -> None:
+        """Disabling dry-run must not revive a rotation ignored at startup."""
+        with patch("pyepp.epp.EppCommunicator.connect"), patch(
+            "pyepp.epp.EppCommunicator.login"
+        ) as login, patch("builtins.input", side_effect=["set dry-run off", "exit"]):
+            result = self.runner.invoke(
+                pyepp_cli,
+                ["-c", self.cfg_path, "-p", "ote", "--dry-run", "--new-password", "NewSecret1!", "shell"],
+            )
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("--new-password has no effect", result.stderr)
+        login.assert_called_once()
+        self.assertEqual(login.call_args.args, ("ote_user", "ote_secret_password"))
+        self.assertIsNone(login.call_args.kwargs["new_password"])
+
     def test_shell_all_subcommands_dispatch(self) -> None:
         """Verify domain, contact, host, poll, profile, hello, and run commands work inside the shell."""
         cli_obj = self._create_mock_cli(dry_run=True)
