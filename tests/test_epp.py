@@ -928,10 +928,10 @@ class MaskSensitiveXmlTest(unittest.TestCase):
         )
         self.assertNotIn("declSecret", masked)
 
-    def test_mask_passwords_malformed_xml_fallback(self):
+    def test_mask_passwords_malformed_xml_fails_closed(self):
         xml = "<login><pw>unclosed_secret"
         masked = mask_sensitive_xml(xml)
-        self.assertEqual(masked, "<login><pw>***")
+        self.assertEqual(masked, "<redacted>***</redacted>")
         self.assertNotIn("unclosed_secret", masked)
 
     def test_find_tag_end(self):
@@ -1427,10 +1427,58 @@ class EppContextManagerTest(unittest.TestCase):
                 self.assertNotIn('Secret1', str(result.to_dict()))
                 self.assertNotIn('Secret1', str(result.parsed_xml))
 
+    def test_login_previews_and_logs_hide_passwords(self):
+        epp = EppCommunicator('localhost', '700', dry_run=True)
+        inputs = [
+            '<command><pw>OldSecret1</pw></command>',
+            '<pw>OldSecret1</pw>',
+            '<login><pw><![CDATA[first</pw>tailSecret',
+            '<login><newPW><!-- </newPW>tailSecret',
+            '<authInfo><pw>AuthSecret1</pw></authInfo><pw>OldSecret1</pw>',
+            '<login><authInfo><pw>OldSecret1</pw></authInfo></login>',
+        ]
+        for prefix in ('a·b', 'a\u0301'):
+            inputs.append(
+                f'<{prefix}:login xmlns:{prefix}="urn:ietf:params:xml:ns:epp-1.0">'
+                f'<{prefix}:pw>OldSecret1</{prefix}:pw>'
+                f'<{prefix}:newPW>NewSecret1</{prefix}:newPW></{prefix}:login>'
+            )
+        for xml in inputs:
+            with self.subTest(xml=xml), self.assertLogs(level="DEBUG") as logs:
+                result = epp.execute(xml)
+                self.assertIn('***', result.raw_response)
+                for output in (result.raw_response, result.to_dict(), result.parsed_xml, logs.output):
+                    self.assertNotIn('Secret', str(output))
+
     def test_dry_run_keeps_auth_info_in_non_login_preview(self):
         epp = EppCommunicator('localhost', '700', dry_run=True)
-        result = epp.execute('<authInfo><domain:pw>AuthSecret1</domain:pw></authInfo>')
-        self.assertIn('AuthSecret1', result.raw_response)
+        xml = '<authInfo><domain:pw>AuthSecret1</domain:pw></authInfo>'
+        with self.assertLogs(level="DEBUG") as logs:
+            result = epp.execute(xml)
+        self.assertEqual(xml, result.raw_response)
+        self.assertNotIn('AuthSecret1', str(logs.output))
+
+    def test_xml_declaration_prefix_preserves_only_non_login_preview(self):
+        epp = EppCommunicator("localhost", "700", dry_run=True)
+        for prefix in ("", "\ufeff", "\n", "\ufeff\n"):
+            for tag in ("login", "authInfo"):
+                with self.subTest(prefix=prefix, tag=tag):
+                    xml = (prefix + '<?xml version="1.0" encoding="UTF-8"?>'
+                           f'<{tag}><pw>OldSecret1</pw></{tag}>')
+                    masked = xml.replace("OldSecret1", "***")
+                    self.assertEqual(mask_sensitive_xml(xml), masked)
+                    self.assertEqual(epp.execute(xml).raw_response, xml if tag == "authInfo" else masked)
+
+    def test_dtd_entity_secrets_are_redacted_before_expansion(self):
+        epp = EppCommunicator("localhost", "700", dry_run=True)
+        for entity, body in (("OldSecret1", "<pw>&s;</pw>"), ("<pw>OldSecret1</pw>", "&s;")):
+            with self.subTest(entity=entity), self.assertLogs(level="DEBUG") as logs:
+                xml = ('<?xml version="1.0"?>'
+                       f'<!DOCTYPE login [<!ENTITY s "{entity}">]><login>{body}</login>')
+                result = epp.execute(xml)
+                self.assertEqual(result.raw_response, "<redacted>***</redacted>")
+                self.assertNotIn("OldSecret1", str(logs.output))
+                self.assertNotIn("OldSecret1", mask_sensitive_xml(xml))
 
     def test_rotation_parse_failure_disconnects_before_reentry(self):
         epp = EppCommunicator('localhost', '700', user='user', password='original')

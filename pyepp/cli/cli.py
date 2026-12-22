@@ -38,14 +38,25 @@ def _validate_raw_command(xml: bytes) -> None:
         root.getroottree().docinfo.doctype
         or root.tag != namespace + "epp"
         or child is None
-        # Also accept the RFC 5730 <hello/> element.
+        or (root.text or "").strip()
+        or (child.tail or "").strip()
+        or (child.text or "").strip()
+        or any((item.tail or "").strip() for item in child)
         or not (
             (child.tag == namespace + "command" and len(child))
             or (child.tag == namespace + "hello" and not len(child))
+            or (
+                child.tag == namespace + "extension"
+                and len(child)
+                and all(
+                    item.tag.startswith("{") and not item.tag.startswith(namespace)
+                    for item in child
+                )
+            )
         )
     ):
         raise click.UsageError(
-            "Expected an EPP envelope with one non-empty command or a hello."
+            "Expected an EPP command, hello, or extension containing elements from another namespace."
         )
 
 

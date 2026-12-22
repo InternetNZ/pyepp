@@ -3,6 +3,7 @@ EPP Communicator Module
 """
 # pylint: disable=too-many-lines
 
+import codecs
 import copy
 import math
 import ssl
@@ -45,12 +46,7 @@ SVTRID_TAG_REGEX = re.compile(r"(?:^|:)svTRID$")
 ROID_TAG_REGEX = re.compile(r"(?:^|:)roid$")
 XML_WHITESPACE_REGEX = re.compile(r"[ \t\n\r]+")
 
-PASSWORD_TAG_FALLBACK_REGEX = re.compile(
-    r"(?P<open><(?P<tag>(?:[\w.-]+:)?(?:pw|newPW))\b[^>]*>)(?:.*?(?P<close></(?P=tag)\s*>)|.*$)",
-    re.IGNORECASE | re.DOTALL,
-)
-PASSWORD_TAG_REGEX = PASSWORD_TAG_FALLBACK_REGEX
-LOGIN_LIKE_TAG_REGEX = re.compile(r"<\s*(?:[\w.-]+:)?(?:login|newPW)\b", re.IGNORECASE)
+_REDACTED_XML = b"<redacted>***</redacted>"
 
 rotation_logger = logging.getLogger("pyepp.rotation")
 
@@ -114,47 +110,53 @@ def _find_tag_end(data: bytes, start_idx: int, max_idx: int) -> int:
     return -1
 
 
-def _mask_with_expat(data: bytes) -> Optional[bytes]:
-    """
-    Mask sensitive tags in XML using expat parser element boundaries.
-
-    :param bytes data: Raw XML bytes
-    :return: Masked XML bytes, or None if parsing fails
-    :rtype: Optional[bytes]
-    """
-    stripped = data.lstrip()
-    is_wrapped = False
-    to_parse = data
-    if not stripped.startswith(b"<?xml"):
-        to_parse = b"<root>" + data + b"</root>"
-        is_wrapped = True
+def _mask_with_expat(data: bytes) -> tuple[bytes, bytes]:
+    """Return redacted log XML and a dry-run preview preserving non-login authInfo."""
+    # Parse declarations at byte zero while retaining the original preview prefix.
+    stripped = data.removeprefix(codecs.BOM_UTF8).lstrip()
+    is_wrapped = not stripped.startswith(b"<?xml")
+    to_parse = b"<root>" + data + b"</root>" if is_wrapped else stripped
 
     parser = expat.ParserCreate()
     replacements = []
     stack = []
+    mask_preview = False
 
     def start_element(name, _attrs):
-        if _is_sensitive_tag(name):
-            stack.append((name, parser.CurrentByteIndex))
+        nonlocal mask_preview
+        local = name.split(":")[-1]
+        if local.lower() in ("login", "newpw") or (
+            local.lower() == "pw" and (not stack or stack[-1][0] != "authInfo")
+        ):
+            mask_preview = True
+        stack.append((local, parser.CurrentByteIndex))
 
     def end_element(name):
-        end_tag_start = parser.CurrentByteIndex
-        if stack and stack[-1][0] == name:
-            _, start_idx = stack.pop()
+        _, start_idx = stack.pop()
+        if _is_sensitive_tag(name):
+            end_tag_start = parser.CurrentByteIndex
             tag_end = _find_tag_end(to_parse, start_idx, end_tag_start)
             if tag_end != -1 and not to_parse[start_idx:tag_end].rstrip().endswith(b"/>"):
                 replacements.append((tag_end, end_tag_start))
 
+    def reject_doctype(*_args):
+        # Entity values can contain secrets outside the masked element boundaries.
+        raise ValueError("DTD not allowed")
+
+    parser.StartDoctypeDeclHandler = reject_doctype
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
 
     try:
         parser.Parse(to_parse, True)
-    except (expat.ExpatError, ValueError):
-        return None
+    except (expat.ExpatError, ValueError, LookupError):
+        if not re.search(rb"<!doctype|login|pw|authinfo|\x00", data, re.IGNORECASE):
+            return data, data
+        # A tag inside unfinished CDATA or a comment cannot delimit a password.
+        return _REDACTED_XML, _REDACTED_XML
 
     if not replacements:
-        return data
+        return data, data
 
     outermost_replacements = []
     for start, end in sorted(replacements):
@@ -167,7 +169,9 @@ def _mask_with_expat(data: bytes) -> Optional[bytes]:
 
     if is_wrapped:
         out = out[len(b"<root>") : -len(b"</root>")]
-    return out
+    else:
+        out = data[:len(data) - len(stripped)] + out
+    return out, out if mask_preview else data
 
 
 def mask_sensitive_xml(xml_content: Union[str, bytes, Any]) -> str:
@@ -183,17 +187,8 @@ def mask_sensitive_xml(xml_content: Union[str, bytes, Any]) -> str:
     else:
         raw_bytes = str(xml_content).encode("utf-8", errors="replace")
 
-    masked_bytes = _mask_with_expat(raw_bytes)
-    if masked_bytes is not None:
-        return masked_bytes.decode("utf-8", errors="replace")
-
-    content_str = raw_bytes.decode("utf-8", errors="replace")
-
-    def repl(match):
-        close = match.group("close") or ""
-        return match.group("open") + "***" + close
-
-    return PASSWORD_TAG_FALLBACK_REGEX.sub(repl, content_str)
+    masked_bytes, _ = _mask_with_expat(raw_bytes)
+    return masked_bytes.decode("utf-8", errors="replace")
 
 
 class EppCommunicatorException(Exception):
@@ -866,14 +861,10 @@ class EppCommunicator:
         :rtype: bytes
         """
 
-        # In dry-run mode, return the command bytes without transmitting over the network
         if self._dry_run:
-            masked = mask_sensitive_xml(cmd)
-            logging.debug("Dry run - command not sent to server:\n%s", masked)
-            # Mask login-like input even when it is not a complete login command.
-            if LOGIN_LIKE_TAG_REGEX.search(cmd):
-                return masked.encode("utf-8")
-            return cmd.encode("utf-8")
+            masked, preview = _mask_with_expat(cmd.encode("utf-8"))
+            logging.debug("Dry run - command not sent to server:\n%s", masked.decode("utf-8"))
+            return preview
 
         logging.debug("Sending xml to server :\n%s", mask_sensitive_xml(cmd))
 

@@ -34,14 +34,18 @@ try again. Ctrl+C at the startup prompt cancels the invocation.
 Running raw XML
 ---------------
 
-Before a live login, ``pyepp run`` checks for a well-formed UTF-8 document
-with one non-empty ``<command>`` or an empty ``<hello/>`` inside ``<epp>`` in the
-``urn:ietf:params:xml:ns:epp-1.0`` namespace. Documents with a DTD are rejected.
-The registry still validates the command payload after login.
+Before a live login, ``pyepp run`` checks that the UTF-8 document contains
+one message inside ``<epp>`` in the ``urn:ietf:params:xml:ns:epp-1.0`` namespace.
+It accepts a non-empty ``<command>``, an empty ``<hello/>``, or an ``<extension>``
+with one or more child elements from other namespaces. Documents with a DTD
+are rejected. The registry validates the payload after login.
 
-Dry-run previews also accept XML fragments. They mask ``pw`` and ``newPW``
-elements in login input, even when incomplete, and keep simulated credentials
-and extensions out of live sessions. Other commands are shown unchanged.
+Dry-run previews mask login passwords and bare ``<pw>`` fragments. If XML
+containing login or password markers cannot be parsed, the entire preview
+and debug payload are redacted. XML with a DTD is also redacted.
+In non-login previews, passwords directly
+inside ``<authInfo>`` remain visible. Debug logs mask those passwords too.
+Simulated credentials and extensions stay out of live sessions.
 
 How to get help
 ---------------

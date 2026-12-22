@@ -20,13 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Dry-run previews mask login passwords even in incomplete XML.
+- Dry-run previews mask bare and Unicode-prefixed login passwords. Malformed
+  login XML and documents with DTDs are redacted in previews and debug logs.
 - `login()` rejects invalid XML characters in new passwords. A lost rotation
   reply closes the connection and pauses automatic shell login attempts.
 
 ### Fixed
 
-- Live `run` validates the EPP command or hello before prompting or connecting.
+- Live `run` accepts EPP command, hello and protocol extension envelopes
+  and validates their structure before prompting or connecting.
 - Simulated logins preserve credentials and extensions for live connections.
 - Starting the shell with `--dry-run` now discards `--new-password` so
   `set dry-run off` cannot trigger an unintended password change.
