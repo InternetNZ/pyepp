@@ -479,7 +479,36 @@ class EppCommunicatorTest(unittest.TestCase):
 
         self.epp.login('user', 'pass')
         mock_get_template.assert_called_once_with(LOGIN_XML)
-        mock_tmpl.render.assert_called_once_with(user='user', password='pass', extensions=[])
+        mock_tmpl.render.assert_called_once_with(
+            user='user', password='pass', extensions=[], new_password=None
+        )
+
+    @patch('pyepp.epp.EppCommunicator.execute')
+    def test_login_with_new_password_renders_newpw(self, mock_execute):
+        """login(new_password=...) renders an RFC 5730 §2.9.1.1 <newPW> element after <pw>."""
+        mock_result = MagicMock()
+        mock_result.code = 1000
+        mock_execute.return_value = mock_result
+
+        self.epp.login('user', 'pass', new_password='new-pass')
+        sent_command = mock_execute.call_args[0][0]
+        self.assertIn('<pw>pass</pw>', sent_command)
+        self.assertIn('<newPW>new-pass</newPW>', sent_command)
+        # RFC 5730 <login> ordering: <newPW> follows <pw>
+        self.assertLess(
+            sent_command.index('<pw>pass</pw>'), sent_command.index('<newPW>')
+        )
+
+    @patch('pyepp.epp.EppCommunicator.execute')
+    def test_login_without_new_password_omits_newpw(self, mock_execute):
+        """login() without new_password must not render a <newPW> element."""
+        mock_result = MagicMock()
+        mock_result.code = 1000
+        mock_execute.return_value = mock_result
+
+        self.epp.login('user', 'pass')
+        sent_command = mock_execute.call_args[0][0]
+        self.assertNotIn('<newPW>', sent_command)
 
     @patch('pyepp.epp._create_connection')
     @patch('pyepp.epp.ssl.create_default_context')
@@ -1376,6 +1405,111 @@ class EppContextManagerTest(unittest.TestCase):
         # Credentials must remain userA / passA
         self.assertEqual(epp.user, 'userA')
         self.assertEqual(epp._password, 'passA')
+
+    def test_login_rejects_invalid_new_password_before_execution(self):
+        epp = EppCommunicator('localhost', '700', user='user', password='original')
+        with patch.object(epp, 'execute') as execute:
+            for value in ('', '  ', '\t', ' abcdef', 'abcdef ', 'abc  def', 'abc\tdef', 'abc\ndef',
+                          'short', '12345678901234567', 'valid\x0b123', 'valid\x00123',
+                          'valid\ud800123', 'valid\ufffe123', 'valid\uffff123'):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'new_password'):
+                    epp.login('user', 'original', new_password=value)
+            execute.assert_not_called()
+        self.assertEqual(epp._password, 'original')
+        self.assertFalse(epp.rotation_uncertain)
+
+    def test_interrupted_rotation_warns_disconnects_and_reauthenticates(self):
+        epp = EppCommunicator('localhost', '700', user='user', password='original')
+        epp.greeting = b'greeting'
+        sock = epp._ssl_socket = MagicMock()
+        with patch.object(epp, '_write'), patch.object(epp, '_read', side_effect=KeyboardInterrupt):
+            with self.assertLogs(level='WARNING') as logs, self.assertRaises(KeyboardInterrupt):
+                epp.login('user', 'original', new_password='proposed')
+
+        self.assertIn('<newPW>', logs.output[0])
+        self.assertNotIn('proposed', logs.output[0])
+        sock.close.assert_called_once()
+        self.assertFalse(epp.is_connected)
+        self.assertFalse(epp.is_logged_in)
+        with patch.object(epp, 'connect') as connect, patch.object(epp, 'login') as login:
+            with epp:
+                connect.assert_called_once()
+                login.assert_called_once_with('user', 'original', [])
+
+    def test_login_with_new_password_caches_rotated_password(self):
+        """Successful login with new_password caches the rotated password for re-authentication."""
+        epp = EppCommunicator('localhost', '700', user='userA', password='passA')
+        epp.execute = MagicMock(return_value=MagicMock(code=1000, message='OK'))
+        epp._ssl_socket = MagicMock()
+
+        # Rotate the password as part of login (RFC 5730 §2.9.1.1)
+        epp.login('userA', 'passA', new_password='newPass')
+        # The server now expects the new password, so it must be cached
+        self.assertEqual(epp._password, 'newPass')
+
+        # After a disconnect, context re-entry must re-authenticate with the rotated password
+        epp.disconnect()
+        epp.connect = MagicMock(
+            side_effect=lambda: setattr(epp, '_ssl_socket', MagicMock())
+        )
+        epp.login = MagicMock(
+            side_effect=lambda *a, **k: setattr(epp, '_logged_in', True)
+        )
+        epp.logout = MagicMock()
+
+        with epp:
+            epp.login.assert_called_once_with('userA', 'newPass', [])
+
+    def test_login_with_new_password_failure_keeps_cached_password(self):
+        """Failed login with new_password does not overwrite cached credentials."""
+        epp = EppCommunicator('localhost', '700', user='userA', password='passA')
+        mock_result = MagicMock()
+        mock_result.code = 2200
+        mock_result.message = "Auth failed"
+        mock_result.reason = "Bad credentials"
+        epp.execute = MagicMock(return_value=mock_result)
+
+        with self.assertRaises(EppCommunicatorException):
+            epp.login('userA', 'wrongPass', new_password='newPass')
+
+        # Credentials must remain userA / passA; the rotation never took effect
+        self.assertEqual(epp.user, 'userA')
+        self.assertEqual(epp._password, 'passA')
+        self.assertFalse(epp.is_logged_in)
+
+    def test_login_with_new_password_no_warning_before_connect(self):
+        """No 'rotation state unknown' warning when login() runs before connect() (nothing was sent)."""
+        epp = EppCommunicator('localhost', '700', user='userA', password='passA')
+        with self.assertNoLogs(level="WARNING"):
+            with self.assertRaises(EppCommunicatorException):
+                epp.login('userA', 'passA', new_password='newPass')
+
+        self.assertEqual(epp._password, 'passA')
+        self.assertFalse(epp.is_logged_in)
+
+    def test_lost_reply_keeps_rotation_uncertain_until_login_succeeds(self):
+        """A lost reply disconnects and stays uncertain even if a later plain login is lost too."""
+        epp = EppCommunicator('localhost', '700', user='user', password='original')
+        for new_password in ('proposed', None):
+            epp.greeting = b'greeting'
+            sock = epp._ssl_socket = MagicMock()
+            with patch.object(epp, 'execute', side_effect=EppCommunicatorException('timed out')):
+                with self.assertRaises(EppCommunicatorException):
+                    epp.login('user', 'original', new_password=new_password)
+            sock.close.assert_called_once()
+            self.assertFalse(epp.is_connected)
+            self.assertTrue(epp.rotation_uncertain)
+            self.assertEqual(epp._password, 'original')
+
+        with patch.object(epp, 'execute', return_value=MagicMock(code=1000)):
+            epp.login('user', 'proposed')
+        self.assertFalse(epp.rotation_uncertain)
+
+    def test_dry_run_login_does_not_cache_new_password(self):
+        epp = EppCommunicator('localhost', '700', dry_run=True)
+        result = epp.login('user', 'original', new_password='proposed')
+        self.assertIn('<newPW>proposed</newPW>', result.raw_response)
+        self.assertEqual((epp.user, epp._password), ('user', 'original'))
 
     def test_enter_keyboard_interrupt_during_login_disconnects_socket(self):
         """KeyboardInterrupt during auto-login in __enter__ closes socket and re-raises."""

@@ -9,6 +9,7 @@ from typing import Optional
 
 import click
 
+from pyepp.epp import validate_new_password
 from pyepp.cli.host import host_group
 from pyepp.cli import cli
 from pyepp.cli.contact import contact_group
@@ -214,6 +215,18 @@ def _validate_timeout(
     return value
 
 
+def _validate_new_password(
+    _ctx: click.Context, _param: click.Parameter, value: Optional[str]
+) -> Optional[str]:
+    """Reject an invalid new password before opening a connection."""
+    if value is not None:
+        try:
+            validate_new_password(value)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc)) from exc
+    return value
+
+
 @click.group(name="pyepp", context_settings=CONTEXT_SETTINGS)
 @click.option(
     "-p",
@@ -236,6 +249,13 @@ def _validate_timeout(
 @click.option("--port", envvar="PYEPP_PORT", required=False)
 @click.option("--user", envvar="PYEPP_USER", required=False)
 @click.option("--password", envvar="PYEPP_PASSWORD", required=False)
+# No envvar: a stored value would repeat the rotation on every invocation.
+@click.option(
+    "--new-password",
+    required=False,
+    callback=_validate_new_password,
+    help="Change the account password on the first login (RFC 5730 <newPW>).",
+)
 @click.option("--client-cert", envvar="PYEPP_CLIENT_CERT", required=False)
 @click.option("--client-key", envvar="PYEPP_CLIENT_KEY", required=False)
 @click.option(
@@ -275,7 +295,7 @@ def _validate_timeout(
 )
 @click.version_option()
 @click.pass_context
-# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+# pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-branches
 def pyepp_cli(
     ctx,
     profile,
@@ -286,6 +306,7 @@ def pyepp_cli(
     client_key,
     user,
     password,
+    new_password,
     extension,
     output_format,
     no_pretty,
@@ -357,6 +378,11 @@ def pyepp_cli(
                 f"Provide via CLI flags, environment variables, or a profile in config.ini."
             )
 
+    if new_password and (dry_run or ctx.invoked_subcommand in ("hello", "profile")):
+        # Discard it so 'set dry-run off' cannot trigger an unintended rotation.
+        click.echo("Warning: --new-password has no effect without a live login.", err=True)
+        new_password = None
+
     ctx.obj = cli.PyEppCli(
         server,
         port,
@@ -368,6 +394,7 @@ def pyepp_cli(
         output_format,
         no_pretty,
         dry_run,
+        new_password=new_password,
         profile_name=active_profile,
         config_file=config_file,
         debug=debug,

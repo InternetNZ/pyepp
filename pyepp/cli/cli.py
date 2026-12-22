@@ -122,6 +122,7 @@ class PyEppCli:
         debug=False,
         verbose=False,
         timeout=None,
+        new_password=None,
     ):
         self.epp = EppCommunicator(
             server, port, client_cert, client_key, dry_run, timeout=timeout
@@ -129,6 +130,7 @@ class PyEppCli:
 
         self.user = user
         self.password = password
+        self.new_password = new_password
 
         self.extensions = extensions
 
@@ -149,13 +151,45 @@ class PyEppCli:
         self.session_history = []
 
     def connect(self):
+        # Repeated logins with the wrong password could lock the account.
+        if self.epp.rotation_uncertain:
+            raise EppCommunicatorException(
+                "Password rotation outcome unknown. Verify the active password, then "
+                "reload the updated profile with 'use <profile>' or restart the shell."
+            )
         self.epp.connect()
 
     def disconnect(self):
         self.epp.disconnect()
 
     def login(self):
-        self.epp.login(self.user, self.password, extensions=self.extensions)
+        try:
+            self.epp.login(
+                self.user,
+                self.password,
+                new_password=self.new_password,
+                extensions=self.extensions,
+            )
+        except BaseException:
+            # Never replay a rotation that may have already taken effect.
+            if self.new_password and self.epp.rotation_uncertain:
+                self.new_password = None
+                click.echo(
+                    "Warning: the login reply was lost, so the server may or may not "
+                    "have applied the new password.",
+                    err=True,
+                )
+            raise
+        # Send the rotation once so reconnects use only the updated password.
+        if self.new_password:
+            self.password = self.new_password
+            self.new_password = None
+            click.echo(
+                "Login with password rotation accepted. Update your stored password "
+                "(e.g. in config.ini). Some servers ignore <newPW> and still return "
+                "success, so confirm the new password at your next login.",
+                err=True,
+            )
 
     def logout(self):
         """Cleanly log out of the EPP server, validating the result code.
