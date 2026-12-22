@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI commands log in only after their arguments have been validated, so an
+  invalid command no longer opens a session.
+- `pyepp run` returns the greeting for a raw `<hello/>` without logging in,
+  instead of failing with "Could not get result code."
+- Errors and warnings stay on stderr when `-f` redirects results to a file.
 - `helper.xml_pretty()` now calls `BeautifulSoup.decode(indent_level=0)`
   instead of the removed `pretty_print=True` argument (deprecated as of
   bs4 4.13.0), eliminating a `DeprecationWarning` during test runs. The

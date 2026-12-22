@@ -12,7 +12,7 @@ from pyepp import Host, IPAddressData, HostData
 @click.pass_context
 def host_group(ctx):
     """To work with Host objects in the registry."""
-    ctx.obj.registry_object = Host(ctx.obj.epp)
+    ctx.obj.registry_object = Host(ctx.obj.command_transport)
 
 
 @click.command(name="info")

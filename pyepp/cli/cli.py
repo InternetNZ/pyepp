@@ -6,8 +6,10 @@ PyEpp command line interface module.
 import functools
 import logging
 import pprint
+from types import SimpleNamespace
 
 import click
+from bs4 import BeautifulSoup
 
 from pyepp.helper import xml_pretty
 from pyepp import (
@@ -17,6 +19,12 @@ from pyepp import (
     EppResultData,
 )
 from pyepp.cli.utils import format_table, format_tsv
+
+
+def _is_hello(command: str) -> bool:
+    """Check if command is an EPP <hello> message."""
+    epp = BeautifulSoup(command, "xml").find("epp")
+    return bool(epp and epp.find("hello", recursive=False))
 
 
 def login_logout(func):
@@ -253,8 +261,19 @@ class PyEppCli:
         return output
 
     @login_logout
-    def execute(self, *args, **kwargs):
-        result = self.epp.execute(*args, **kwargs)
+    def _execute_xml(self, command):
+        return self.epp.execute(command)
+
+    @property
+    def command_transport(self):
+        """Transport for registry objects that logs in only once a command has rendered its XML."""
+        return SimpleNamespace(execute=self._execute_xml)
+
+    def execute(self, command):
+        # A hello returns a greeting, not a command result, and needs no login.
+        if not self.dry_run and _is_hello(command):
+            return self.hello()
+        result = self._execute_xml(command)
         # If a raw <login> command was executed via 'run', synchronize PyEppCli
         # credentials with the updated EppCommunicator session state so prompt,
         # status, and subsequent auto-reconnects reflect the authenticated user.
@@ -269,37 +288,30 @@ class PyEppCli:
                 )
         return self.format_output(result)
 
-    @login_logout
     def check(self, *args, **kwargs):
         result = self.registry_object.check(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def info(self, *args, **kwargs):
         result = self.registry_object.info(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def delete(self, *args, **kwargs):
         result = self.registry_object.delete(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def update(self, *args, **kwargs):
         result = self.registry_object.update(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def create(self, *args, **kwargs):
         result = self.registry_object.create(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def renew(self, *args, **kwargs):
         result = self.registry_object.renew(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def transfer(self, *args, **kwargs):
         result = self.registry_object.transfer(*args, **kwargs)
         return self.format_output(result)
@@ -318,24 +330,20 @@ class PyEppCli:
             # RFC 5730 code 1300: Command completed successfully; no messages
             self.poll_queue_count = 0
 
-    @login_logout
     def request(self, *args, **kwargs):
         result = self.registry_object.request(*args, **kwargs)
         self._update_poll_queue_count(result)
         return self.format_output(result)
 
-    @login_logout
     def acknowledge(self, *args, **kwargs):
         result = self.registry_object.acknowledge(*args, **kwargs)
         self._update_poll_queue_count(result)
         return self.format_output(result)
 
-    @login_logout
     def restore(self, *args, **kwargs):
         result = self.registry_object.restore(*args, **kwargs)
         return self.format_output(result)
 
-    @login_logout
     def restore_report(self, *args, **kwargs):
         result = self.registry_object.restore_report(*args, **kwargs)
         return self.format_output(result)

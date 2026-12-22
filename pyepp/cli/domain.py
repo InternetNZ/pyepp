@@ -14,7 +14,7 @@ from pyepp import Domain, DomainData
 @click.pass_context
 def domain_group(ctx):
     """To work with Domain name objects in the registry."""
-    ctx.obj.registry_object = Domain(ctx.obj.epp)
+    ctx.obj.registry_object = Domain(ctx.obj.command_transport)
 
 
 @click.command(name="info")
