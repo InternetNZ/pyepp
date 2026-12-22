@@ -1570,20 +1570,43 @@ class CliConfigTest(unittest.TestCase):
         self.assertEqual(login.call_args.kwargs["new_password"], "NewSecret1!")
         execute.assert_called_once_with(xml)
 
-    def test_run_accepts_hello_and_extension(self) -> None:
+    def test_run_hello_returns_greeting_without_authentication(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        greeting = b'<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><greeting><svID>Test</svID></greeting></epp>'
+        for options in ([], ["--new-password", "NewSecret1!"], ["--prompt-new-password"]):
+            with self.subTest(options=options), patch("click.prompt") as prompt, patch.object(
+                EppCommunicator, "connect"
+            ) as connect, patch.object(EppCommunicator, "disconnect") as disconnect, patch.object(
+                EppCommunicator, "_execute_command", return_value=greeting
+            ) as send:
+                xml = '<e:epp xmlns:e="urn:ietf:params:xml:ns:epp-1.0"><e:hello/></e:epp>'
+                result = CliRunner().invoke(pyepp_cli, args + options + ["run", "-"], input=xml)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(result.stdout.strip(), greeting.decode())
+                prompt.assert_not_called()
+                connect.assert_called_once()
+                disconnect.assert_called_once()
+                send.assert_called_once()
+                self.assertIn("<hello/>", send.call_args.args[0])
+                if options:
+                    self.assertIn(options[0] + " has no effect", result.stderr)
+                    self.assertNotIn("NewSecret1!", result.output)
+
+    def test_run_accepts_extension(self) -> None:
         args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
                 "run", "-"]
-        for message in ("<hello/>", '<extension><ext:ping xmlns:ext="urn:example"/></extension>'):
-            xml = f'<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">{message}</epp>'
-            with patch.object(EppCommunicator, "connect"), patch.object(
-                EppCommunicator, "login"
-            ), patch.object(PyEppCli, "logout"), patch.object(
-                EppCommunicator, "execute",
-                return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
-            ) as execute:
-                result = CliRunner().invoke(pyepp_cli, args, input=xml)
-            self.assertEqual(result.exit_code, 0, result.output)
-            execute.assert_called_once_with(xml)
+        xml = ('<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">'
+               '<extension><ext:ping xmlns:ext="urn:example"/></extension></epp>')
+        with patch.object(EppCommunicator, "connect"), patch.object(
+            EppCommunicator, "login"
+        ) as login, patch.object(PyEppCli, "logout"), patch.object(
+            EppCommunicator, "execute",
+            return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
+        ) as execute:
+            result = CliRunner().invoke(pyepp_cli, args, input=xml)
+        self.assertEqual(result.exit_code, 0, result.output)
+        login.assert_called_once()
+        execute.assert_called_once_with(xml)
 
     def test_run_dry_run_masks_fragment(self) -> None:
         args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",

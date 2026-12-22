@@ -38,7 +38,9 @@ Before a live login, ``pyepp run`` checks that the UTF-8 document contains
 one message inside ``<epp>`` in the ``urn:ietf:params:xml:ns:epp-1.0`` namespace.
 It accepts a non-empty ``<command>``, an empty ``<hello/>``, or an ``<extension>``
 with one or more child elements from other namespaces. Documents with a DTD
-are rejected. The registry validates the payload after login.
+are rejected. For a live ``<hello/>``, the CLI returns the registry greeting without logging
+in or requesting a password change. The registry validates command and
+extension payloads after login.
 
 Dry-run previews mask login passwords and bare ``<pw>`` fragments. If XML
 containing login or password markers cannot be parsed, the entire preview

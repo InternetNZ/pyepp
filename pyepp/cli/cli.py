@@ -22,8 +22,8 @@ from pyepp import (
 from pyepp.cli.utils import format_table, format_tsv
 
 
-def _validate_raw_command(xml: bytes) -> None:
-    """Check the EPP envelope before opening a live session."""
+def _validate_raw_command(xml: bytes) -> str:
+    """Validate the EPP envelope and return its message type."""
     parser = etree.XMLParser(
         resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True
     )
@@ -58,6 +58,7 @@ def _validate_raw_command(xml: bytes) -> None:
         raise click.UsageError(
             "Expected an EPP command, hello, or extension containing elements from another namespace."
         )
+    return etree.QName(child).localname
 
 
 def login_logout(func):
@@ -339,8 +340,12 @@ class PyEppCli:
         return output
 
     def execute(self, cmd: str):
-        if not self.dry_run:
-            _validate_raw_command(cmd.encode("utf-8"))
+        # A hello returns a greeting without a login or command result.
+        if not self.dry_run and _validate_raw_command(cmd.encode("utf-8")) == "hello":
+            if self.new_password or self.prompt_new_password:
+                option = "--prompt-new-password" if self.prompt_new_password else "--new-password"
+                click.echo(f"Warning: <hello/> does not authenticate, so {option} has no effect.", err=True)
+            return self.hello()
         return self._execute_raw(cmd)
 
     @login_logout
