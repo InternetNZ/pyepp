@@ -206,6 +206,7 @@ def _connect_and_login(cli_obj) -> bool:
         if isinstance(exc, click.Abort):
             raise
         if isinstance(exc, click.ClickException):
+            _flush_pending_command()
             exc.show()
             return False
         if isinstance(exc, Exception):

@@ -6,6 +6,7 @@ PyEpp command line interface module.
 import functools
 import logging
 import pprint
+from importlib.resources import files
 from types import SimpleNamespace
 
 import click
@@ -19,7 +20,14 @@ from pyepp import (
     EppResultCode,
     EppResultData,
 )
-from pyepp.cli.utils import format_table, format_tsv
+from pyepp.cli.utils import echo, flush_pending_output, format_table, format_tsv
+
+
+@functools.cache
+def _request_schema() -> etree.XMLSchema:
+    """Load the local EPP request grammar only for live raw commands."""
+    schema = files("pyepp.cli").joinpath("request.xsd").read_bytes()
+    return etree.XMLSchema(etree.fromstring(schema))
 
 
 def _validate_raw_command(xml: bytes) -> str:
@@ -32,33 +40,20 @@ def _validate_raw_command(xml: bytes) -> str:
     except etree.XMLSyntaxError as exc:
         raise click.UsageError("Expected a well-formed EPP command.") from exc
 
-    namespace = "{urn:ietf:params:xml:ns:epp-1.0}"
-    child = root[0] if len(root) == 1 else None
-    if (
-        root.getroottree().docinfo.doctype
-        or root.tag != namespace + "epp"
-        or child is None
-        or (root.text or "").strip()
-        or (child.tail or "").strip()
-        or (child.text or "").strip()
-        or any((item.tail or "").strip() for item in child)
-        or not (
-            (child.tag == namespace + "command" and len(child))
-            or (child.tag == namespace + "hello" and not len(child))
-            or (
-                child.tag == namespace + "extension"
-                and len(child)
-                and all(
-                    item.tag.startswith("{") and not item.tag.startswith(namespace)
-                    for item in child
-                )
-            )
-        )
-    ):
+    namespaces = {"e": "urn:ietf:params:xml:ns:epp-1.0"}
+    if root.find("e:command/e:login", namespaces) is not None:
+        raise click.UsageError("Live EPP run authenticates automatically. Omit the raw login command.")
+
+    # Schema diagnostics may contain credentials, so report only the failed check.
+    if root.getroottree().docinfo.doctype or not _request_schema().validate(root):
         raise click.UsageError(
-            "Expected an EPP command, hello, or extension containing elements from another namespace."
+            "Expected an EPP hello, extension, or command with one operation "
+            "followed by optional extension and clTRID elements."
         )
-    return etree.QName(child).localname
+    poll = root.find("e:command/e:poll", namespaces)
+    if poll is not None and poll.get("op", "").strip() == "ack" and not poll.get("msgID", "").strip():
+        raise click.UsageError("An EPP poll acknowledgement requires a msgID.")
+    return etree.QName(root[0]).localname
 
 
 def login_logout(func):
@@ -202,6 +197,7 @@ class PyEppCli:
             )
         # Collect the secret before starting the registry's login timeout.
         if self.prompt_new_password and not self.dry_run:
+            flush_pending_output()
             password = click.prompt(
                 "New password", hide_input=True, confirmation_prompt=True, err=True
             )
@@ -233,7 +229,7 @@ class PyEppCli:
         if self.new_password:
             self.password = self.epp._password or self.new_password
             self.new_password = None
-            click.echo(
+            echo(
                 "Password rotation (<newPW>) was requested with this login and "
                 "the server accepted the login. If the server enforced <newPW>, "
                 "the new password is now active: update your stored password "
@@ -250,6 +246,9 @@ class PyEppCli:
         Raises:
             EppCommunicatorException: If the server returns a non-success response code.
         """
+        # A raw logout or connection-closing result already released the transport.
+        if not self.epp.is_connected:
+            return None
         res = self.epp.logout()
         code = getattr(res, "code", None)
         if isinstance(code, int) and code not in (
@@ -344,24 +343,9 @@ class PyEppCli:
         if not self.dry_run and _validate_raw_command(cmd.encode("utf-8")) == "hello":
             if self.new_password or self.prompt_new_password:
                 option = "--prompt-new-password" if self.prompt_new_password else "--new-password"
-                click.echo(f"Warning: <hello/> does not authenticate, so {option} has no effect.", err=True)
+                echo(f"Warning: <hello/> does not authenticate, so {option} has no effect.", err=True)
             return self.hello()
-        return self._execute_raw(cmd)
-
-    @login_logout
-    def _execute_raw(self, cmd: str):
-        result = self.epp.execute(cmd)
-        # Never carry simulated raw login credentials into a live shell session.
-        if not result.dry_run and getattr(self.epp, "is_logged_in", False):
-            if getattr(self.epp, "_user", None) is not None:
-                self.user = self.epp._user
-            if getattr(self.epp, "_password", None) is not None:
-                self.password = self.epp._password
-            if getattr(self.epp, "_extensions", None) is not None:
-                self.extensions = (
-                    tuple(self.epp._extensions) if self.epp._extensions else None
-                )
-        return self.format_output(result)
+        return self.format_output(self._execute_xml(cmd))
 
     @property
     def command_transport(self):

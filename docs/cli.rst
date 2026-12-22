@@ -36,11 +36,23 @@ Running raw XML
 
 Before a live login, ``pyepp run`` checks that the UTF-8 document contains
 one message inside ``<epp>`` in the ``urn:ietf:params:xml:ns:epp-1.0`` namespace.
-It accepts a non-empty ``<command>``, an empty ``<hello/>``, or an ``<extension>``
-with one or more child elements from other namespaces. Documents with a DTD
-are rejected. For a live ``<hello/>``, the CLI returns the registry greeting without logging
-in or requesting a password change. The registry validates command and
-extension payloads after login.
+Documents with a DTD are rejected. The CLI accepts three message types.
+
+- A ``<command>`` starts with one recognized EPP operation. Only an optional
+  ``<extension>`` and an optional ``<clTRID>`` may follow, in that order. A
+  transaction ID must contain 3 to 64 characters after whitespace normalization.
+- An empty ``<hello/>`` returns the registry greeting without logging in or
+  requesting a password change.
+- An ``<extension>`` contains one or more child elements from other namespaces.
+  This also applies to extensions inside a command.
+
+The CLI checks the request against a bundled schema before connecting.
+Live ``run`` handles login automatically and rejects an explicit ``<login>``
+command. Use ``--dry-run`` to preview login XML. The registry validates
+object-specific and extension payloads after login.
+
+When ``-f`` redirects results to a file, prompts, warnings and errors still
+go to standard error.
 
 Dry-run previews mask login passwords and bare ``<pw>`` fragments. If XML
 containing login or password markers cannot be parsed, the entire preview

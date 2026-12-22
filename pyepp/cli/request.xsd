@@ -1,0 +1,86 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:e="urn:ietf:params:xml:ns:epp-1.0"
+           targetNamespace="urn:ietf:params:xml:ns:epp-1.0"
+           elementFormDefault="qualified">
+  <!-- RFC 5730 request envelopes. Object and extension schemas belong to the registry. -->
+  <xs:element name="epp">
+    <xs:complexType>
+      <xs:choice>
+        <xs:element name="hello" type="e:empty"/>
+        <xs:element name="extension" type="e:extension"/>
+        <xs:element name="command" type="e:command"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:complexType name="command">
+    <xs:sequence>
+      <xs:choice>
+        <xs:element name="check" type="e:object"/>
+        <xs:element name="create" type="e:object"/>
+        <xs:element name="delete" type="e:object"/>
+        <xs:element name="info" type="e:object"/>
+        <xs:element name="logout" type="e:empty"/>
+        <xs:element name="poll" type="e:poll"/>
+        <xs:element name="renew" type="e:object"/>
+        <xs:element name="transfer" type="e:transfer"/>
+        <xs:element name="update" type="e:object"/>
+      </xs:choice>
+      <xs:element name="extension" type="e:extension" minOccurs="0"/>
+      <xs:element name="clTRID" minOccurs="0">
+        <xs:simpleType>
+          <xs:restriction base="xs:token">
+            <xs:minLength value="3"/>
+            <xs:maxLength value="64"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:simpleType name="empty">
+    <xs:restriction base="xs:token">
+      <xs:length value="0"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="object">
+    <xs:sequence>
+      <xs:any namespace="##other" processContents="skip"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="extension">
+    <xs:sequence>
+      <xs:any namespace="##other" processContents="skip" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="poll">
+    <xs:attribute name="op" use="required">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:enumeration value="req"/>
+          <xs:enumeration value="ack"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:attribute>
+    <xs:attribute name="msgID" type="xs:token"/>
+  </xs:complexType>
+
+  <xs:complexType name="transfer">
+    <xs:complexContent>
+      <xs:extension base="e:object">
+        <xs:attribute name="op" use="required">
+          <xs:simpleType>
+            <xs:restriction base="xs:token">
+              <xs:enumeration value="approve"/>
+              <xs:enumeration value="cancel"/>
+              <xs:enumeration value="query"/>
+              <xs:enumeration value="reject"/>
+              <xs:enumeration value="request"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:attribute>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+</xs:schema>

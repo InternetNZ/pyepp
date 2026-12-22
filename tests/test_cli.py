@@ -24,7 +24,7 @@ from pyepp import (
     DNSSECAlgorithm,
 )
 from pyepp.host import HostData, IPAddressData
-from pyepp.cli.cli import PyEppCli, login_logout
+from pyepp.cli.cli import PyEppCli, _validate_raw_command, login_logout
 from pyepp.cli.utils import format_table, format_tsv
 from pyepp.cli.__main__ import pyepp_cli, load_config, CONTEXT_SETTINGS
 from pyepp.epp import EppCommunicator, EppCommunicatorException
@@ -1552,6 +1552,96 @@ class CliConfigTest(unittest.TestCase):
                     prompt.assert_not_called()
                     connect.assert_not_called()
                     login.assert_not_called()
+
+    def test_run_rejects_invalid_operation_sequence_before_login(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        op = '<poll op="req"/>'
+        ext = '<extension><x:option xmlns:x="urn:example"/></extension>'
+        trid = '<clTRID>cmd-123</clTRID>'
+        for body in (
+            trid, ext, "<bogus/>", "<hello/>", '<poll xmlns="urn:other" op="req"/>',
+            "<check/>", "<login/>", "<poll/>", '<poll op="ack"/>', '<poll op="wrong"/>',
+            '<transfer op="unknown"><x:transfer xmlns:x="urn:test"/></transfer>',
+            "<info><check/></info>", "<logout><poll/></logout>", op + "\u00a0",
+            '<logout xmlns=""/>', op + op, ext + op, trid + op, op + trid + ext,
+            op + ext + ext, op + trid + trid, op + "<bogus/>", op + "<extension/>",
+            op + "<extension><logout/></extension>", op + "<extension>text</extension>",
+            op + "<clTRID/>", op + "<clTRID><logout/></clTRID>",
+            op + '<clTRID xmlns="urn:other">cmd-123</clTRID>',
+        ):
+            xml = f'<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command>{body}</command></epp>'
+            for options in (["--prompt-new-password"], ["--new-password", "NewSecret1!"]):
+                with self.subTest(body=body, options=options), patch("click.prompt") as prompt, patch.object(
+                    EppCommunicator, "connect"
+                ) as connect, patch.object(EppCommunicator, "login") as login:
+                    result = CliRunner().invoke(pyepp_cli, args + options + ["run", "-"], input=xml)
+                    prompt.assert_not_called()
+                    connect.assert_not_called()
+                    login.assert_not_called()
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertIn("EPP", result.stderr)
+
+    def test_live_run_rejects_raw_login_before_connecting(self) -> None:
+        xml = ('<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><login>'
+               '<clID>user1</clID><pw>OldSecret1</pw><newPW>NewSecret2</newPW>'
+               '<options><version>1.0</version><lang>en</lang></options>'
+               '<svcs><objURI>urn:example</objURI></svcs></login></command></epp>')
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
+        for options in ([], ["--new-password", "NewSecret1!"], ["--prompt-new-password"]):
+            with self.subTest(options=options), patch("click.prompt") as prompt, patch.object(
+                EppCommunicator, "connect"
+            ) as connect, patch.object(EppCommunicator, "login") as login:
+                result = CliRunner().invoke(pyepp_cli, args + options + ["run", "-"], input=xml)
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn("authenticates automatically", result.stderr)
+                self.assertNotIn("Secret", result.output)
+                prompt.assert_not_called()
+                connect.assert_not_called()
+                login.assert_not_called()
+
+    def test_raw_logout_closes_connection_once(self) -> None:
+        cli = PyEppCli("localhost", "700", None, None, "user", "pass", [], "XML", False)
+        sock = cli.epp._ssl_socket = MagicMock()
+        cli.epp.greeting = b"greeting"
+        response = b'<epp><response><result code="1500"><msg>Bye</msg></result></response></epp>'
+        xml = '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><logout/></command></epp>'
+        with patch.object(cli.epp, "connect"), patch.object(cli.epp, "login"), patch.object(
+            cli.epp, "_execute_command", return_value=response
+        ) as send:
+            self.assertIn("Bye", cli.execute(xml))
+        send.assert_called_once_with(xml)
+        sock.close.assert_called_once()
+        self.assertIsNone(cli.last_logout_error)
+
+    def test_run_accepts_core_operation_payloads(self) -> None:
+        operations = ['<poll op="ack" msgID="123"/>', '<logout/>', '<logout> </logout>']
+        for name in ("check", "create", "delete", "info", "renew", "transfer", "update"):
+            attrs = ' op="request"' if name == "transfer" else ""
+            operations.append(f'<{name}{attrs}><d:{name} xmlns:d="urn:example"/></{name}>')
+        for operation in operations:
+            xml = (f'<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command>{operation}'
+                   '<clTRID>transaction-id</clTRID></command></epp>')
+            with self.subTest(operation=operation):
+                self.assertEqual(_validate_raw_command(xml.encode()), "command")
+
+    def test_run_accepts_optional_extension_then_transaction_id(self) -> None:
+        args = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass",
+                "run", "-"]
+        ext = '<extension><x:option xmlns:x="urn:example"/></extension>'
+        trid = '<clTRID>cmd-123</clTRID>'
+        for suffix in (ext, trid, ext + trid):
+            xml = ('<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command>'
+                   f'<poll op="req"/>{suffix}</command></epp>')
+            with self.subTest(suffix=suffix), patch.object(EppCommunicator, "connect"), patch.object(
+                EppCommunicator, "login"
+            ) as login, patch.object(PyEppCli, "logout"), patch.object(
+                EppCommunicator, "execute",
+                return_value=EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None),
+            ) as execute:
+                result = CliRunner().invoke(pyepp_cli, args, input=xml)
+                self.assertEqual(result.exit_code, 0, result.output)
+                login.assert_called_once()
+                execute.assert_called_once_with(xml)
 
     def test_run_valid_prefixed_command_rotates_and_preserves_xml(self) -> None:
         xml = ('<?xml version="1.0" encoding="UTF-8"?>'

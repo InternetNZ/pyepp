@@ -644,6 +644,12 @@ def format_tsv(result: Any) -> Optional[str]:
     return "\n\n".join(sections)
 
 
+def flush_pending_output() -> None:
+    """Move the pending shell command out of the dock before terminal output."""
+    if PRE_ECHO_HOOK is not None:
+        PRE_ECHO_HOOK()  # pylint: disable=not-callable
+
+
 def echo(
     message: Optional[Any] = None,
     new_line: bool = True,
@@ -661,14 +667,15 @@ def echo(
         an interactive terminal.
     """
     # Convert the string to bytes if writing to a file (stripping any ANSI color codes)
-    if OUTPUT_FILE:
+    output = None if err else OUTPUT_FILE
+    if output:
         if message is None:
             message = b""
         elif isinstance(message, str):
             message = click.unstyle(message).encode("utf-8")
         elif not isinstance(message, (bytes, bytearray)):
             message = click.unstyle(str(message)).encode("utf-8")
-    elif PRE_ECHO_HOOK is not None:
-        PRE_ECHO_HOOK()  # pylint: disable=not-callable
+    else:
+        flush_pending_output()
 
-    click.echo(message, file=OUTPUT_FILE, nl=new_line, err=err, color=color)
+    click.echo(message, file=output, nl=new_line, err=err, color=color)

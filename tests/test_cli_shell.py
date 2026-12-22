@@ -14,6 +14,7 @@ import click
 from click.testing import CliRunner
 
 from pyepp import EppCommunicator, EppResultData, EppCommunicatorException
+from pyepp.command_templates import LOGIN_XML, get_compiled_template
 from pyepp.poll import ServiceMessageQueueData
 from pyepp.cli.__main__ import pyepp_cli, load_config
 from pyepp.cli.cli import PyEppCli
@@ -951,6 +952,52 @@ server = epp.incomplete.net.nz
         self.assertIn("<clID>ote_user</clID>", execute.call_args.args[0])
         self.assertNotIn("urn:fake:sim-1.0", execute.call_args.args[0])
 
+    def test_rotation_stderr_flushes_dock_even_with_file_output(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.prompt_new_password = True
+        events = []
+        output = io.BytesIO()
+
+        def prompt(*_args, **kwargs):
+            self.assertTrue(kwargs["err"])
+            events.append("prompt")
+            return "NewSecret1!"
+
+        echo = click.echo
+
+        def notice(*args, **kwargs):
+            events.append("notice")
+            echo(*args, **kwargs)
+
+        with patch("pyepp.cli.utils.OUTPUT_FILE", output), patch(
+            "pyepp.cli.utils.PRE_ECHO_HOOK", side_effect=lambda: events.append("flush")
+        ), patch("click.prompt", side_effect=prompt), patch("click.echo", side_effect=notice), patch(
+            "sys.stderr", new_callable=io.StringIO
+        ) as stderr:
+            cli_obj.connect()
+            self.assertEqual(events, ["flush", "prompt"])
+            cli_obj.login()
+            self.assertIn("Password rotation", stderr.getvalue())
+            self.assertEqual(events, ["flush", "prompt", "flush", "notice"])
+            events.clear()
+            cli_obj.new_password = "NewSecret2!"
+            with patch.object(cli_obj.epp, "hello", return_value=b"<greeting/>"):
+                cli_obj.execute('<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><hello/></epp>')
+            self.assertEqual(events, ["flush", "notice"])
+            self.assertIn("has no effect", stderr.getvalue())
+            self.assertNotIn("NewSecret", stderr.getvalue())
+            self.assertEqual(output.getvalue(), b"")
+
+    def test_reconnect_flushes_dock_before_click_error(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.connect = MagicMock(side_effect=click.ClickException("Invalid password"))
+        with patch("pyepp.cli.shell._flush_pending_command") as flush, patch(
+            "click.ClickException.show", side_effect=lambda: flush.assert_called_once()
+        ) as show:
+            execute_shell_line(cli_obj, "reconnect")
+            show.assert_called_once()
+            flush.assert_called_once()
+
     def test_reconnect_reports_prompt_errors(self) -> None:
         cli_obj = self._create_mock_cli()
         cli_obj.prompt_new_password = True
@@ -962,31 +1009,30 @@ server = epp.incomplete.net.nz
                 self.assertIn(message, stderr.getvalue())
         cli_obj.epp.connect.assert_not_called()
 
-    def test_execute_syncs_cli_credentials_after_raw_login_xml(self) -> None:
-        """Verify PyEppCli.execute syncs user/password/extensions when raw login XML succeeds."""
-        cli_obj = self._create_mock_cli(dry_run=False)
+    def test_shell_rejects_second_login_without_changing_session(self) -> None:
+        cli_obj = self._create_mock_cli()
         cli_obj.epp._ssl_socket = MagicMock()
         cli_obj.epp._logged_in = True
+        xml = get_compiled_template(LOGIN_XML).render(
+            user="new_xml_user", password="new_xml_password", extensions=["urn:custom:ext"]
+        )
+        with patch.object(cli_obj.epp, "execute") as execute, self.assertRaises(click.UsageError):
+            cli_obj.execute(xml)
+        execute.assert_not_called()
+        self.assertEqual(cli_obj.user, "ote_user")
+        self.assertTrue(cli_obj.epp.is_logged_in)
 
-        def fake_execute(_cmd):
-            cli_obj.epp._user = "new_xml_user"
-            cli_obj.epp._password = "new_xml_password"
-            cli_obj.epp._extensions = ["urn:custom:ext"]
-            return EppResultData(
-                code=1000,
-                message="OK",
-                raw_response="<epp/>",
-                result_data=None,
-            )
-
-        with patch.object(cli_obj.epp, "execute", side_effect=fake_execute):
-            cli_obj.execute(
-                '<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><login/></command></epp>'
-            )
-
-        self.assertEqual(cli_obj.user, "new_xml_user")
-        self.assertEqual(cli_obj.password, "new_xml_password")
-        self.assertEqual(cli_obj.extensions, ("urn:custom:ext",))
+    def test_reconnect_error_uses_stderr_with_redirected_output(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.epp.connect.side_effect = EppCommunicatorException("Rotation outcome unknown")
+        output = io.BytesIO()
+        with patch("pyepp.cli.utils.OUTPUT_FILE", output), patch(
+            "pyepp.cli.utils.PRE_ECHO_HOOK"
+        ) as flush, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertTrue(execute_shell_line(cli_obj, "reconnect"))
+            flush.assert_called_once()
+            self.assertIn("Rotation outcome unknown", stderr.getvalue())
+            self.assertEqual(output.getvalue(), b"")
 
     def test_completer_case_insensitive_profile_and_sorted_help(self) -> None:
         """Verify case-insensitive profile completion and sorted help command completion."""

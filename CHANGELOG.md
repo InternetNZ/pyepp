@@ -27,9 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Live `run` accepts EPP command, hello and protocol extension envelopes
-  and validates their structure before prompting or connecting. A hello
-  returns the greeting without logging in or rotating the password.
+- Live `run` validates requests before connecting and rejects raw `<login>`
+  commands because it authenticates automatically. Hello messages skip login.
+- Shell prompts and errors appear below the submitted command and stay on
+  stderr when `-f` redirects results.
 - Simulated logins preserve credentials and extensions for live connections.
 - Starting the shell with `--dry-run` now discards `--new-password` so
   `set dry-run off` cannot trigger an unintended password change.
