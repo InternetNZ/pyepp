@@ -53,8 +53,10 @@ UNSET_KEYS = ("debug", "dry-run", "pretty")
 _ANSI_ESCAPE_RE = re.compile(r"(\x1b\[[0-9;]*m)")
 # Regex matching ASCII/C1 control characters to prevent terminal escape injection (CWE-150).
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-# Regex matching sensitive CLI flags (--password, --pass prefix, --show-secrets) to scrub from history.
-_SENSITIVE_LINE_RE = re.compile(r"(?:^|\s)(?:--pass(?:word)?|--show-secrets)(?:\s|=|$)", re.IGNORECASE)
+# Regex matching sensitive CLI flags (--password, --new-password, --pass prefix, --show-secrets) to scrub from history.
+_SENSITIVE_LINE_RE = re.compile(
+    r"(?:^|\s)(?:--pass(?:word)?|--new-password|--show-secrets)(?:\s|=|$)", re.IGNORECASE
+)
 
 HELP_TEXT = """
 Available Commands:
@@ -245,6 +247,8 @@ def switch_profile(cli_obj, profile_name: str) -> bool:
     )
     cli_obj.user = prof.user
     cli_obj.password = prof.password
+    # A pending rotation belongs only to the account selected at launch.
+    cli_obj.new_password = None
     cli_obj.extensions = tuple(prof.extensions) if prof.extensions else None
     cli_obj.output_format = fmt
     cli_obj.no_pretty = bool(prof.no_pretty)
@@ -1071,7 +1075,7 @@ def _is_sensitive_line(line: str) -> bool:
         return any(kw in lower for kw in ("pass", "secret", "auth", "transfer"))
 
     # Check for sensitive flags in parsed tokens (handles quotes like "--password" or '--show-secrets')
-    if any(tok.lower().startswith(("--pass", "--show-secrets")) for tok in tokens):
+    if any(tok.lower().startswith(("--pass", "--new-password", "--show-secrets")) for tok in tokens):
         return True
 
     # Check for positional credentials or accidental extra positional arguments on password-capable commands

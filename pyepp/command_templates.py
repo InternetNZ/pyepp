@@ -18,6 +18,7 @@ LOGIN_XML = """<?xml version="1.0" encoding="UTF-8" standalone="no"?>
     <login>
       <clID>{{ user }}</clID>
       <pw>{{ password }}</pw>
+      {% if new_password %}<newPW>{{ new_password }}</newPW>{% endif %}
       <options>
         <version>1.0</version>
         <lang>en</lang>

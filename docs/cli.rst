@@ -8,6 +8,24 @@ with the main library.
 
     sh> pip install pyepp
 
+Rotating a password
+-------------------
+
+Use ``--new-password`` to change the account password on the next login, if the
+registry supports it. The new password must be 6 to 16 characters long, with no
+leading, trailing or repeated spaces, tabs or line breaks.
+
+.. code-block:: console
+
+    $ pyepp -p ote --new-password "$NEW_PASSWORD" poll request
+
+Update the stored profile password afterwards. A registry that ignores the request
+still reports success, so confirm the new password at your next login.
+
+If the login reply is lost, either password may be active and the shell stops logging
+in automatically. Verify the password with the registry, update the profile, then run
+``use <profile>``.
+
 How to get help
 ---------------
 To see the help page:
@@ -27,6 +45,8 @@ To see the help page:
       --port TEXT
       --user TEXT
       --password TEXT
+      --new-password TEXT             Change the account password on the first
+                                      login (RFC 5730 <newPW>).
       --client-cert TEXT
       --client-key TEXT
       --extension TEXT                The extension to be loaded for the EPP

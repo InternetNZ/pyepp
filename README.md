@@ -129,6 +129,8 @@ Options:
   --port TEXT
   --user TEXT
   --password TEXT
+  --new-password TEXT             Change the account password on the first
+                                  login (RFC 5730 <newPW>).
   --client-cert TEXT
   --client-key TEXT
   --timeout FLOAT                 Socket connection and transmission timeout
