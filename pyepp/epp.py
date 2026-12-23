@@ -52,6 +52,19 @@ PASSWORD_TAG_FALLBACK_REGEX = re.compile(
 PASSWORD_TAG_REGEX = PASSWORD_TAG_FALLBACK_REGEX
 
 
+def validate_new_password(value: str) -> None:
+    """Reject passwords that would change under RFC 5730 pwType normalization."""
+    if not value.strip():
+        raise ValueError("new_password must not be empty.")
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value):
+        raise ValueError("new_password contains a character forbidden in XML 1.0.")
+    if value != XML_WHITESPACE_REGEX.sub(" ", value).strip(" "):
+        raise ValueError("new_password must not contain leading, trailing or repeated "
+                         "spaces, tabs or line breaks.")
+    if not 6 <= len(value) <= 16:
+        raise ValueError("new_password must be 6 to 16 characters long.")
+
+
 def _is_sensitive_tag(name: str) -> bool:
     """
     Check if an XML element name corresponds to a sensitive password tag.
@@ -490,6 +503,7 @@ class EppCommunicator:
         self.greeting = None
         self._logged_in = False
         self._last_logout_error: Optional[Exception] = None
+        self.rotation_uncertain = False
 
     @classmethod
     def from_profile(
@@ -1157,7 +1171,11 @@ class EppCommunicator:
         return self._execute_command(HELLO_XML)
 
     def login(
-        self, user: str, password: str, extensions: Optional[list[str]] = None
+        self,
+        user: str,
+        password: str,
+        extensions: Optional[list[str]] = None,
+        new_password: Optional[str] = None,
     ) -> EppResultData:
         """
         Login the user to EPP server.
@@ -1165,10 +1183,16 @@ class EppCommunicator:
         :param user: username
         :param password: password
         :param extensions: A list of supported extension URIs
+        :param new_password: Ask the server to change the account password to this
+            value as part of the login (<newPW>, RFC 5730 §2.9.1.1). It is cached for
+            later logins on success. A server that ignores <newPW> also returns 1000,
+            so a mismatch only surfaces on the next login. If the reply is lost,
+            rotation_uncertain is set because either password may be active.
 
         :return: Result object
         :rtype: EppResultData
 
+        :raises ValueError: If new_password violates the RFC 5730 pwType constraints.
         :raises EppCommunicatorException: When there are any errors.
         """
         if self._logged_in:
@@ -1176,18 +1200,34 @@ class EppCommunicator:
                 "Already logged in to EPP server. Please logout before logging in again."
             )
 
+        if new_password is not None:
+            validate_new_password(new_password)
+
         active_extensions = (
             getattr(self, "_extensions", []) if extensions is None else extensions
         )
 
         command_template = get_compiled_template(LOGIN_XML)
         command = command_template.render(
-            user=user, password=password, extensions=active_extensions
+            user=user,
+            password=password,
+            extensions=active_extensions,
+            new_password=new_password,
         )
 
+        live_login = bool(self.greeting) and not self._dry_run
         try:
             result = self.execute(command)
-        except Exception:
+        except BaseException:
+            # Without a login verdict the stream and rotation state are unknown.
+            if live_login:
+                self.disconnect()
+                if new_password:
+                    self.rotation_uncertain = True
+                    logging.warning(
+                        "Login reply was lost while a password rotation (<newPW>) was "
+                        "pending: either the old or the new password may be active."
+                    )
             self._logged_in = False
             raise
 
@@ -1195,6 +1235,10 @@ class EppCommunicator:
             self._logged_in = True
             self._user = user
             self._password = password
+            # A simulated login never rotates the real account password.
+            if not self._dry_run:
+                self._password = new_password or password
+                self.rotation_uncertain = False
             self._extensions = active_extensions
             logging.info(
                 "User %s logged in to %s:%s", self._user, self._server, self._port

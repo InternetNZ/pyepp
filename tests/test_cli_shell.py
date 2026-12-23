@@ -2,6 +2,7 @@
 CLI Interactive Shell unit tests.
 """
 
+import io
 import logging
 import os
 import stat
@@ -12,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import click
 from click.testing import CliRunner
 
-from pyepp import EppResultData, EppCommunicatorException
+from pyepp import EppCommunicator, EppResultData, EppCommunicatorException
 from pyepp.poll import ServiceMessageQueueData
 from pyepp.cli.__main__ import pyepp_cli, load_config
 from pyepp.cli.cli import PyEppCli
@@ -183,6 +184,47 @@ server = epp.incomplete.net.nz
             mock_logout.assert_called_once()
             mock_disconnect.assert_called()
 
+    def test_uncertain_rotation_blocks_retries_until_profile_reload(self) -> None:
+        cli_obj = self._create_mock_cli()
+        cli_obj.new_password = "NewSecret1!"
+        with patch("pyepp.epp.EppCommunicator.connect") as connect, patch(
+            "pyepp.epp.EppCommunicator._execute_command", side_effect=TimeoutError
+        ) as send:
+            cli_obj.epp = EppCommunicator("localhost", "700")
+            connect.side_effect = lambda: setattr(cli_obj.epp, "greeting", b"greeting")
+            with self.assertLogs(level="WARNING"):
+                execute_shell_line(cli_obj, "reconnect")
+            self.assertIsNone(cli_obj.new_password)
+            self.assertEqual(cli_obj.password, "ote_secret_password")
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                execute_shell_line(cli_obj, "domain check example.nz")
+                execute_shell_line(cli_obj, "reconnect")
+                self.assertIn("use <profile>", stderr.getvalue())
+            connect.assert_called_once()
+            send.assert_called_once()
+            self.assertIn("<newPW>", send.call_args.args[0])
+            with patch("pyepp.epp.EppCommunicator.login") as login:
+                self.assertTrue(switch_profile(cli_obj, "prod"))
+                login.assert_called_once_with(
+                    "prod_user", "prod_secret_password", new_password=None, extensions=None
+                )
+
+    def test_shell_dry_run_discards_new_password_before_live_login(self) -> None:
+        """Disabling dry-run must not revive a rotation ignored at startup."""
+        with patch("pyepp.epp.EppCommunicator.connect"), patch(
+            "pyepp.epp.EppCommunicator.login"
+        ) as login, patch("builtins.input", side_effect=["set dry-run off", "exit"]):
+            result = self.runner.invoke(
+                pyepp_cli,
+                ["-c", self.cfg_path, "-p", "ote", "--dry-run", "--new-password", "NewSecret1!", "shell"],
+            )
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("--new-password has no effect", result.stderr)
+        login.assert_called_once()
+        self.assertEqual(login.call_args.args, ("ote_user", "ote_secret_password"))
+        self.assertIsNone(login.call_args.kwargs["new_password"])
+
     def test_shell_all_subcommands_dispatch(self) -> None:
         """Verify domain, contact, host, poll, profile, hello, and run commands work inside the shell."""
         cli_obj = self._create_mock_cli(dry_run=True)
@@ -263,7 +305,7 @@ server = epp.incomplete.net.nz
             self.assertTrue(cli_obj.no_pretty)
             new_connect.assert_called_once()
             new_login.assert_called_once_with(
-                "prod_user", "prod_secret_password", extensions=None
+                "prod_user", "prod_secret_password", new_password=None, extensions=None
             )
 
         # 2. Switch back using 'profile use ote'
@@ -280,6 +322,7 @@ server = epp.incomplete.net.nz
             ote_login.assert_called_once_with(
                 "ote_user",
                 "ote_secret_password",
+                new_password=None,
                 extensions=("urn:ietf:params:xml:ns:secDNS-1.1",),
             )
 
@@ -308,6 +351,24 @@ server = epp.incomplete.net.nz
         with patch("pyepp.epp.EppCommunicator.connect"), patch("pyepp.epp.EppCommunicator.login"):
             self.assertTrue(switch_profile(cli_obj, "prod"))
             self.assertEqual(cli_obj.epp.timeout, 25.0)
+
+    def test_switch_profile_clears_pending_new_password(self) -> None:
+        """Verify a pending --new-password rotation is dropped when switching profiles."""
+        cli_obj = self._create_mock_cli(dry_run=False)
+        cli_obj.epp._logged_in = True
+        cli_obj.epp._ssl_socket = MagicMock()
+        cli_obj.new_password = "LaunchSecret1!"
+
+        with patch("pyepp.epp.EppCommunicator.connect"), patch(
+            "pyepp.epp.EppCommunicator.login"
+        ) as new_login:
+            self.assertTrue(switch_profile(cli_obj, "prod"))
+
+        self.assertIsNone(cli_obj.new_password)
+        self.assertEqual(cli_obj.password, "prod_secret_password")
+        new_login.assert_called_once_with(
+            "prod_user", "prod_secret_password", new_password=None, extensions=None
+        )
 
     def test_shell_tab_autocompletion(self) -> None:
         """Verify ShellCompleter provides completions for commands, subcommands, profiles, and flags."""
@@ -1313,6 +1374,18 @@ server = epp.incomplete.net.nz
         self.assertTrue(_is_sensitive_line("contact create contact-1 securepassword12"))
         self.assertFalse(_is_sensitive_line("contact info contact-1"))
         self.assertTrue(_is_sensitive_line("pyepp domain update example.nz securepassword12"))
+
+    def test_sensitive_history_scrubbing_new_password(self) -> None:
+        """Every --new-password form is scrubbed from history."""
+        for line in (
+            "pyepp --new-password Secret123 hello",
+            "pyepp --new-password=Secret123 hello",
+            'pyepp "--new-password" Secret123 hello',
+            "pyepp '--new-password=Secret123' hello",
+            "pyepp --new-password 'unclosed secret",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(_is_sensitive_line(line))
 
     def test_accidental_positional_password_not_recorded_in_history(self) -> None:
         """Verify wrong commands with accidental positional password are not saved to history."""

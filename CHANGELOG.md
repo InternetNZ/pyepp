@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `EppCommunicator.login()` accepts `new_password` to change the account
+  password during login (`<newPW>`, RFC 5730 §2.9.1.1). The new password is
+  cached after a successful login. If the reply is lost, the client
+  disconnects and sets `rotation_uncertain`.
+- Global CLI option `--new-password`, sent with the first login only. The
+  shell stops logging in automatically after a lost reply, until the profile
+  is reloaded with `use <profile>`.
+
 ### Fixed
 
 - CLI commands log in only after their arguments have been validated, so an
@@ -14,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pyepp run` returns the greeting for a raw `<hello/>` without logging in,
   instead of failing with "Could not get result code."
 - Errors and warnings stay on stderr when `-f` redirects results to a file.
+- `EppCommunicator.login()` now disconnects when no login reply is received,
+  including on `KeyboardInterrupt`, instead of leaving the connection open.
+
 - `helper.xml_pretty()` now calls `BeautifulSoup.decode(indent_level=0)`
   instead of the removed `pretty_print=True` argument (deprecated as of
   bs4 4.13.0), eliminating a `DeprecationWarning` during test runs. The

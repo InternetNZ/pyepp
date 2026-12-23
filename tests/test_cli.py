@@ -7,7 +7,7 @@ import os
 import pprint
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import click
 from click.testing import CliRunner
@@ -339,6 +339,43 @@ class PyEppCliSessionTest(unittest.TestCase):
             with self.assertRaises(click.Abort):
                 cli.hello()
             mock_disc.assert_called_once()
+
+    @staticmethod
+    def _rotating_cli() -> PyEppCli:
+        cli = PyEppCli(
+            "localhost", "700", None, None, "user", "pass", [],
+            output_format="XML", no_pretty=False, new_password="NewSecret1!",
+        )
+        cli.epp = MagicMock(rotation_uncertain=False)
+        return cli
+
+    def test_login_rotates_password_once_and_confirms_on_stderr(self) -> None:
+        """A successful rotation is sent once, synced, and confirmed without printing the password."""
+        cli = self._rotating_cli()
+        with patch("click.echo") as echo:
+            cli.login()
+            cli.login()
+
+        self.assertEqual(
+            cli.epp.login.call_args_list,
+            [
+                call("user", "pass", new_password="NewSecret1!", extensions=[]),
+                call("user", "NewSecret1!", new_password=None, extensions=[]),
+            ],
+        )
+        echo.assert_called_once()
+        self.assertTrue(echo.call_args.kwargs["err"])
+        self.assertIn("Update your stored password", echo.call_args.args[0])
+        self.assertNotIn("NewSecret1!", echo.call_args.args[0])
+
+    def test_rejected_login_keeps_pending_rotation(self) -> None:
+        """A definite rejection leaves the credentials and pending rotation untouched."""
+        cli = self._rotating_cli()
+        cli.epp.login.side_effect = EppCommunicatorException("Incorrect user name or password.")
+        with patch("click.echo") as echo, self.assertRaises(EppCommunicatorException):
+            cli.login()
+        echo.assert_not_called()
+        self.assertEqual((cli.password, cli.new_password), ("pass", "NewSecret1!"))
 
 
 class CliFormatOutputTest(unittest.TestCase):
@@ -1453,6 +1490,66 @@ timeout = 12.0
             echo("problem", err=True)
         self.assertEqual(output.getvalue(), b"result\n")
         self.assertEqual(stderr.getvalue(), "problem\n")
+    def test_new_password_is_sent_with_login(self) -> None:
+        """--new-password sends <newPW> on the login of an authenticating command."""
+        sent = []
+
+        def connect(epp):
+            epp.greeting, epp._ssl_socket = b"greeting", MagicMock()
+
+        def execute(_epp, cmd):
+            sent.append(cmd)
+            return EppResultData(code=1000, message="OK", raw_response="<epp/>", result_data=None)
+
+        with patch.object(EppCommunicator, "connect", connect), patch.object(
+            EppCommunicator, "execute", execute
+        ):
+            result = CliRunner().invoke(
+                pyepp_cli, [*self._LOGIN_ARGS, "--new-password", "NewSecret1!", "host", "delete", "ns1.a.nz"]
+            )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual([("<newPW>NewSecret1!</newPW>" in cmd) for cmd in sent], [True, False, False])
+        self.assertIn("password rotation accepted", result.stderr)
+        self.assertNotIn("NewSecret1!", result.output)
+
+    def test_lost_rotation_reply_warns_on_stderr(self) -> None:
+        """The lost-reply warning is visible at the CLI's default log level."""
+
+        def connect(epp):
+            epp.greeting, epp._ssl_socket = b"greeting", MagicMock()
+
+        with patch.object(EppCommunicator, "connect", connect), patch.object(
+            EppCommunicator, "_execute_command", side_effect=OSError("Connection reset by peer")
+        ):
+            result = CliRunner().invoke(
+                pyepp_cli, [*self._LOGIN_ARGS, "--new-password", "NewSecret1!", "contact", "check", "c1"]
+            )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("may or may not have applied", result.stderr)
+        self.assertNotIn("NewSecret1!", result.output)
+
+    def test_new_password_rejects_invalid_value_before_connecting(self) -> None:
+        for value in ("", "   ", " NewPass1 ", "short"):
+            with self.subTest(value=value), patch.object(EppCommunicator, "connect") as connect:
+                result = CliRunner().invoke(
+                    pyepp_cli, [*self._LOGIN_ARGS, "--new-password", value, "contact", "check", "c1"]
+                )
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn("new_password must", result.output)
+                connect.assert_not_called()
+
+    def test_new_password_is_discarded_without_live_login(self) -> None:
+        for command in (["hello"], ["profile", "list"], ["--dry-run", "contact", "check", "c1"]):
+            with self.subTest(command=command), patch("pyepp.cli.cli.PyEppCli") as mock_cli, patch(
+                "pyepp.cli.profile.load_all_profiles", return_value={}
+            ):
+                result = CliRunner().invoke(
+                    pyepp_cli, [*self._LOGIN_ARGS, "--new-password", "NewSecret1!", *command]
+                )
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn("no effect", result.stderr)
+                self.assertIsNone(mock_cli.call_args.kwargs["new_password"])
 
 
 if __name__ == "__main__":

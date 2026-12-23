@@ -184,6 +184,8 @@ PyEPP also has a command line interface that allows the user to interact with th
       --port TEXT
       --user TEXT
       --password TEXT
+      --new-password TEXT             Change the account password on the first
+                                      login (RFC 5730 <newPW>).
       --client-cert TEXT
       --client-key TEXT
       --extension TEXT                The extension to be loaded for the EPP
