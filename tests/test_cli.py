@@ -1,6 +1,7 @@
 """
 CLI base module and decorator unit tests.
 """
+import io
 import logging
 import os
 import pprint
@@ -23,7 +24,7 @@ from pyepp import (
 )
 from pyepp.host import HostData, IPAddressData
 from pyepp.cli.cli import PyEppCli, login_logout
-from pyepp.cli.utils import format_table, format_tsv
+from pyepp.cli.utils import echo, format_table, format_tsv
 from pyepp.cli.__main__ import pyepp_cli, load_config, CONTEXT_SETTINGS
 from pyepp.epp import EppCommunicator, EppCommunicatorException
 from pyepp.profiles import _clear_warned_permission_paths
@@ -1454,6 +1455,41 @@ timeout = 12.0
 
     _LOGIN_ARGS = ["--server", "localhost", "--port", "700", "--user", "user", "--password", "pass"]
 
+    def test_invalid_command_is_rejected_before_login(self) -> None:
+        """Arguments the library rejects must not cost a connection or login."""
+        with patch.object(EppCommunicator, "connect") as connect, patch.object(
+            EppCommunicator, "login"
+        ) as login:
+            result = CliRunner().invoke(
+                pyepp_cli,
+                [*self._LOGIN_ARGS, "contact", "create", "c1", "--email", " ", "--name", "N",
+                 "--city", "C", "--country-code", "NZ"],
+            )
+        self.assertIn("requires 'email'", str(result.exception))
+        connect.assert_not_called()
+        login.assert_not_called()
+
+    def test_run_hello_returns_greeting_without_login(self) -> None:
+        """A raw <hello/> prints the greeting and skips authentication."""
+        xml = b'<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><hello/></epp>'
+        with patch.object(EppCommunicator, "connect"), patch.object(
+            EppCommunicator, "login"
+        ) as login, patch.object(EppCommunicator, "hello", return_value=b"<greeting/>"):
+            result = CliRunner().invoke(pyepp_cli, [*self._LOGIN_ARGS, "run", "-"], input=xml)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("<greeting/>", result.stdout)
+        login.assert_not_called()
+
+    def test_echo_keeps_errors_out_of_output_file(self) -> None:
+        """With -f, results go to the file while errors stay on stderr."""
+        output = io.BytesIO()
+        with patch("pyepp.cli.utils.OUTPUT_FILE", output), patch(
+            "sys.stderr", new_callable=io.StringIO
+        ) as stderr:
+            echo("result")
+            echo("problem", err=True)
+        self.assertEqual(output.getvalue(), b"result\n")
+        self.assertEqual(stderr.getvalue(), "problem\n")
     def test_new_password_is_sent_with_login(self) -> None:
         """--new-password sends <newPW> on the login of an authenticating command."""
         sent = []

@@ -12,7 +12,7 @@ from pyepp.cli import utils
 @click.pass_context
 def poll_group(ctx):
     """To manage registry service messages."""
-    ctx.obj.registry_object = Poll(ctx.obj.epp)
+    ctx.obj.registry_object = Poll(ctx.obj.command_transport)
 
 
 @click.command(name="request")

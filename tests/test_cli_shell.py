@@ -709,7 +709,7 @@ server = epp.incomplete.net.nz
             result_data={"example.nz": {"avail": True, "reason": None}},
         )
 
-        with patch("pyepp.domain.Domain.check", return_value=check_result):
+        with patch.object(cli_obj.epp, "execute", return_value=check_result):
             execute_shell_line(cli_obj, "domain check example.nz")
             cli_obj.epp.connect.assert_called_once()
             cli_obj.epp.login.assert_called_once()

@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI commands log in only after their arguments have been validated, so an
+  invalid command no longer opens a session.
+- `pyepp run` returns the greeting for a raw `<hello/>` without logging in,
+  instead of failing with "Could not get result code."
+- Errors and warnings stay on stderr when `-f` redirects results to a file.
 - `EppCommunicator.login()` now disconnects when no login reply is received,
   including on `KeyboardInterrupt`, instead of leaving the connection open.
 

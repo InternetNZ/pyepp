@@ -661,7 +661,9 @@ def echo(
         an interactive terminal.
     """
     # Convert the string to bytes if writing to a file (stripping any ANSI color codes)
-    if OUTPUT_FILE:
+    # Errors stay on stderr even when -f redirects results.
+    output = None if err else OUTPUT_FILE
+    if output:
         if message is None:
             message = b""
         elif isinstance(message, str):
@@ -671,4 +673,4 @@ def echo(
     elif PRE_ECHO_HOOK is not None:
         PRE_ECHO_HOOK()  # pylint: disable=not-callable
 
-    click.echo(message, file=OUTPUT_FILE, nl=new_line, err=err, color=color)
+    click.echo(message, file=output, nl=new_line, err=err, color=color)
